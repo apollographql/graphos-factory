@@ -58,6 +58,7 @@ mod render;
 mod request_serialization_fixtures;
 mod resolve_bin;
 mod scaffold;
+mod scaffold_failure;
 mod schema_read_custody;
 mod scrub;
 mod selection;

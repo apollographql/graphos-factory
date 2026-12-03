@@ -46,6 +46,8 @@ const EMPTY_SUITE: &str = "# rover connector test suite - layer 2 of the validat
 /// files beside it steer a test: `summary` replaces the summary line (`none`
 /// drops it), `extra-suite` names a suite to list that is not in `-d`, and
 /// `omit` holds a path fragment whose suites it does not list.
+/// `transcript`, when present, is printed instead of all of that, its
+/// `{DIR}` replaced by the `-d` directory.
 const STUB_ROVER: &str = r##"#!/usr/bin/env bash
 here="$(dirname "$0")"
 case "$1" in
@@ -53,6 +55,7 @@ case "$1" in
   install) ;;
   connector)
     while [ $# -gt 0 ]; do [ "$1" = -d ] && dir="$2"; shift; done
+    if [ -f "$here/transcript" ]; then sed "s#{DIR}#$dir#g" "$here/transcript"; exit 0; fi
     cases=0; skipped=0
     [ -f "$here/extra-suite" ] && echo "TEST SUITE: $(cat "$here/extra-suite") "
     find "$dir" -type f -name '*.connector.yaml' | sort > "$here/suites"
@@ -597,4 +600,35 @@ fn evidence_names_why_the_unit_layer_failed() {
         "{}",
         layer
     );
+}
+
+/// A declared mapping problem the connector does not raise is a failed case
+/// for its operation (ADR 0146): rover prints `Expected GraphQL::Problem NOT
+/// FOUND` as a failure of that case, and evidence never reads the case's
+/// other assertions, a matched problem among them, as a pass.
+#[test]
+fn a_declared_problem_that_is_not_raised_fails_the_operations_unit_verdict() {
+    let env = setup(Suite::Pilot);
+    std::fs::write(
+        env.bin.join("transcript"),
+        concat!(
+            "TEST SUITE: {DIR}/gitea.connector.yaml \n",
+            "TEST CASE: version @Query.gitea_version\n",
+            "[SUCCESS]: HTTP::Request::Method \n",
+            "TEST CASE: repo @Query.gitea_repo\n",
+            "[SUCCESS]: HTTP::Request::Method \n",
+            "[SUCCESS]: GraphQL::Problem::MATCHED: Property .error not found in object \n",
+            "[FAILURE]: Expected GraphQL::Problem NOT FOUND \n",
+            "\nFAILURES:\n\nTEST CASE repo\n[FAIL]: Expected GraphQL::Problem NOT FOUND\n",
+            "\nTEST RESULTS: FAILED 3  passed; 1 failed; 0 skipped\n",
+        ),
+    )
+    .unwrap();
+    let (code, out) = unit(&env, &[]);
+    assert_eq!(code, 1, "{}", out);
+    let ev = evidence(&env);
+    let ops = &ev["operations"];
+    let verdict = |key: &str| ops[key]["unit"].clone();
+    assert_eq!(verdict("get:/repos/{owner}/{repo}"), "fail", "{}", ops);
+    assert_eq!(verdict("get:/version"), "pass", "{}", ops);
 }

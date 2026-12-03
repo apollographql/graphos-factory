@@ -754,6 +754,13 @@ API answer with no body. `extensions` carries `httpStatus`, and
 `vendorCode` when a `code` is declared. It sits beside the router's own
 `code` (`CONNECTOR_FETCH`), never over it.
 
+Replacing a hand-written block with the printed one changes what callers
+see. A block that put the vendor's code in `extensions.code` (for example
+`code: INTERNAL_SERVER_ERROR`) now answers `code: CONNECTOR_FETCH`, with the
+vendor's code in `extensions.vendorCode`. Re-record the expected snapshots
+that show it, and tell the service's callers when one of them branches on
+`extensions.code`.
+
 When the source needs more than a model can say, write the expression by
 hand, and prove it with a case for each way it can go.
 
@@ -774,7 +781,10 @@ Lint compares a confirmed model with the connectors:
 - `failure-path-unguarded`: an error object, or a failing value, is read
   with no `??` after the read.
 - `failure-message-unmapped`: the `errors` block does not read a declared
-  `message` or `code`.
+  `message` or `code` that a body of the operation carries. A path no body
+  of that operation carries (its error bodies, and its success body under a
+  model read from the body) is not required: one message list serves every
+  operation the model governs.
 - `failure-model-spec-disagrees`: the source pins a different flag.
 - `failure-verdict-mismatch` (an error): a snapshot shows the router failing
   an answer the model reads as a success, or passing one it reads as a
@@ -817,6 +827,9 @@ this API's) is the failure that produced. `graphos-factory-core lint`'s
 `errors` block — each side of a `??`, and each `->first`/`->last` step into
 an array item, checked separately — must resolve in at least one
 documented error shape for the operations the block covers, or it warns.
+Under a failure model read from the body, an operation's success body counts
+too, each branch of a `oneOf` on its own: such a source answers a failure
+with a 2xx, so the failure body is that response or its error branch.
 It is silent when no shape is documented at all, and a free-form body
 (opaque JSON, no properties) counts as resolving.
 

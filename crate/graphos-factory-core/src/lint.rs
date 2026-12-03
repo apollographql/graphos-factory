@@ -3762,6 +3762,11 @@ fn lint_test_shape(
             let field_name = target
                 .strip_prefix("Query.")
                 .or_else(|| target.strip_prefix("Mutation."));
+            if let Some(problems) = expect.and_then(|e| get_arr(e, "problems")) {
+                lint_expected_problems(
+                    &file, name, field_name, entry, problems, selection, prefix, findings,
+                );
+            }
             if let Some(field) = field_name {
                 let slot = response_by_field.entry(field.to_string()).or_insert((0, 0));
                 slot.0 += 1;
@@ -3796,6 +3801,98 @@ fn lint_test_shape(
                         None,
                     );
                 }
+            }
+        }
+    }
+}
+
+/// `unit-expected-problem` (ADR 0146): a unit entry's `expect.problems`
+/// declares a mapping problem the runner then accepts, so a declaration
+/// is a hole in the test unless it names the one problem a correct
+/// connector raises on a real success: the selection reading a confirmed
+/// error-object failure model's object, which a success leaves out. Each
+/// entry must carry `contains_message` and `path` (an exact `message` never
+/// matches, since the runner's problem also carries `count` and
+/// `location`; one with no `path` accepts that message anywhere), the path
+/// must be the error object of the model governing the entry's operation,
+/// and the entry's body must leave that object out, or the problem is never
+/// raised and the runner fails the entry.
+#[allow(clippy::too_many_arguments)]
+fn lint_expected_problems(
+    file: &str,
+    name: &str,
+    field: Option<&str>,
+    entry: &Value,
+    problems: &[Value],
+    selection: &Value,
+    prefix: &str,
+    findings: &mut Findings,
+) {
+    let key = field.and_then(|f| {
+        get_obj(selection, "operations")
+            .into_iter()
+            .flatten()
+            .find(|(_, e)| {
+                truthy(get(e, "include"))
+                    && get(e, "graphql")
+                        .and_then(|g| get_str(g, "name"))
+                        .is_some_and(|n| format!("{}_{}", prefix, n) == f)
+            })
+            .map(|(k, _)| k.clone())
+    });
+    let model = key
+        .as_deref()
+        .and_then(|k| crate::failure_model::effective(selection, k))
+        .filter(|m| m.confirmed && m.signal == crate::failure_model::Signal::ErrorObject);
+    let body = get_str(entry, "apiResponseBody").and_then(|b| crate::json::parse(b).ok());
+    let mut report = |why: String| {
+        findings.error(
+            "unit-expected-problem",
+            format!(
+                "tests/{} › {} declares a mapping problem {}",
+                file, name, why
+            ),
+            Some("tests"),
+            None,
+        );
+    };
+    for problem in problems {
+        let path = get_str(problem, "path");
+        let contains = get_str(problem, "contains_message").filter(|c| !c.is_empty());
+        if contains.is_none() {
+            report(if get(problem, "message").is_some() {
+                "by its exact `message`, which never matches: the runner's problem also carries `count` and `location`; use `contains_message` with `path`".to_string()
+            } else {
+                "with no `contains_message`; use `contains_message` with `path`".to_string()
+            });
+            continue;
+        }
+        let Some(path) = path else {
+            report("with no `path`, which accepts that message wherever the selection raises it and so hides a mapping defect; name the path".to_string());
+            continue;
+        };
+        let Some(m) = &model else {
+            report(format!(
+                "at `{}`, but the operation it targets has no confirmed error-object failure model; the only problem a correct connector raises on a success is its selection reading the error object a success leaves out — fix the selection or the body instead (testing.md § `rover connector test` behaviours that shape a suite)",
+                path
+            ));
+            continue;
+        };
+        let signal = m.steps();
+        if path.split('.').map(str::to_string).collect::<Vec<_>>() != signal {
+            report(format!(
+                "at `{}`, which is not the failure model's error object (`{}`); only that object's absence from a success may be declared",
+                path,
+                signal.join(".")
+            ));
+            continue;
+        }
+        if let Some(b) = &body {
+            if crate::failure_model::first_missing(b, &signal).is_none() {
+                report(format!(
+                    "at `{}`, and its apiResponseBody carries that object, so the problem is never raised and the runner fails the entry (`Expected GraphQL::Problem NOT FOUND`); leave the object out of a success body",
+                    path
+                ));
             }
         }
     }
@@ -4127,7 +4224,7 @@ fn absent_on_success(model: &crate::failure_model::Model) -> bool {
 /// key, so `$.error->eq(null)` is missing, and false, on every success.
 fn reads_unguarded(expr: &str, steps: &[String]) -> bool {
     let b = expr.as_bytes();
-    error_mapping_paths(expr).iter().any(|p| {
+    is_success_paths(expr).iter().any(|p| {
         let props: Vec<&str> = p
             .steps
             .iter()
@@ -4222,11 +4319,37 @@ fn reads_only_status(expr: &str) -> bool {
 /// necessarily the response body, so those are left alone. A `??` chain
 /// yields one path per alternative.
 fn error_mapping_paths(expr: &str) -> Vec<ErrorPath> {
+    body_paths(expr, false)
+}
+
+/// The paths an `isSuccess` expression reads from the body. As
+/// [`error_mapping_paths`], except that a method's arguments and a list do
+/// not hide `$`: they do not rebind it, and `failure apply` writes its reads
+/// inside `->match([…], […])`. Only a `{ … }` subselection rebinds `$`.
+fn is_success_paths(expr: &str) -> Vec<ErrorPath> {
+    body_paths(expr, true)
+}
+
+/// One open bracket while scanning a mapping.
+#[derive(Clone, Copy, PartialEq)]
+enum Bracket {
+    /// `$(…)`: `$` is the body.
+    Expr,
+    /// A method's `(…)` arguments or a `[…]` list.
+    Args,
+    /// A `{ … }` subselection or object, where `$` is the current object.
+    Sub,
+}
+
+fn body_paths(expr: &str, args_see_body: bool) -> Vec<ErrorPath> {
     let b = expr.as_bytes();
     let mut out = Vec::new();
-    // One entry per open bracket: true when it hides `$` (a method's
-    // arguments, a list, a subselection), false for a `$(…)` expression.
-    let mut stack: Vec<bool> = Vec::new();
+    let mut stack: Vec<Bracket> = Vec::new();
+    let hides = |stack: &[Bracket]| {
+        stack
+            .iter()
+            .any(|e| *e == Bracket::Sub || (*e == Bracket::Args && !args_see_body))
+    };
     let mut i = 0;
     while i < b.len() {
         let c = b[i];
@@ -4246,7 +4369,7 @@ fn error_mapping_paths(expr: &str) -> Vec<ErrorPath> {
                 continue;
             }
             b'$' if b.get(i + 1) == Some(&b'(') => {
-                stack.push(false);
+                stack.push(Bracket::Expr);
                 i += 2;
                 continue;
             }
@@ -4254,7 +4377,7 @@ fn error_mapping_paths(expr: &str) -> Vec<ErrorPath> {
                 || b[i + 1..].starts_with(b"->")
                 || b[i + 1..].starts_with(b"?.")
                 || b[i + 1..].starts_with(b"?->"))
-                && !stack.iter().any(|hides| *hides)
+                && !hides(&stack)
                 && (i == 0 || !is_ident_byte(b[i - 1])) =>
             {
                 let (steps, end) = parse_error_path(b, i);
@@ -4269,8 +4392,8 @@ fn error_mapping_paths(expr: &str) -> Vec<ErrorPath> {
                 continue;
             }
             c if (c.is_ascii_alphabetic() || c == b'_')
-                && !stack.is_empty()
-                && !stack.iter().any(|hides| *hides)
+                && stack.last() == Some(&Bracket::Expr)
+                && !hides(&stack)
                 && at_operand(b, i) =>
             {
                 let (name, after) = ident_at(b, i).unwrap_or_default();
@@ -4292,9 +4415,93 @@ fn error_mapping_paths(expr: &str) -> Vec<ErrorPath> {
                 i = end;
                 continue;
             }
-            b'(' | b'[' | b'{' => stack.push(true),
+            b'(' | b'[' => stack.push(Bracket::Args),
+            b'{' => stack.push(Bracket::Sub),
             b')' | b']' | b'}' => {
                 stack.pop();
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The paths an `extensions` selection reads from the body, beyond what
+/// [`error_mapping_paths`] finds: at the selection's top level, a bare path
+/// after an alias (`code: errorInfo.code`) and a bare field (`code`), which
+/// the connector reads from the body as it reads a field in `selection`.
+/// Strings, comments and anything inside brackets are skipped.
+fn selection_bare_paths(content: &str) -> Vec<ErrorPath> {
+    let b = content.as_bytes();
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        match c {
+            b'\'' | b'"' => {
+                let mut j = i + 1;
+                while j < b.len() && b[j] != c {
+                    j += if b[j] == b'\\' { 2 } else { 1 };
+                }
+                i = j + 1;
+                continue;
+            }
+            b'#' => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b'$' | b'@' => {
+                // `$.x`, `$(…)`, `@.x`: not a bare path; skip the name after it.
+                i += 1;
+                while i < b.len() && (is_ident_byte(b[i]) || b[i] == b'.') {
+                    i += 1;
+                }
+                continue;
+            }
+            c if depth == 0 && (c.is_ascii_alphabetic() || c == b'_') => {
+                let (name, after) = ident_at(b, i).unwrap_or_default();
+                let prev = b[..i].iter().rev().find(|c| !c.is_ascii_whitespace());
+                if matches!(prev, Some(b'.') | Some(b'>')) {
+                    i = after;
+                    continue;
+                }
+                let mut j = after;
+                while j < b.len() && b[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if b.get(j) == Some(&b':') {
+                    // An alias: the value is read on the next pass.
+                    i = j + 1;
+                    continue;
+                }
+                if matches!(name.as_str(), "true" | "false" | "null") {
+                    i = after;
+                    continue;
+                }
+                let mut steps = vec![ErrorPathStep::Prop(name)];
+                let mut end = after;
+                while b.get(end) == Some(&b'.') {
+                    match ident_at(b, end + 1) {
+                        Some((n, a)) => {
+                            steps.push(ErrorPathStep::Prop(n));
+                            end = a;
+                        }
+                        None => break,
+                    }
+                }
+                out.push(ErrorPath {
+                    text: content[i..end].to_string(),
+                    steps,
+                    offset: i,
+                });
+                i = end;
+                continue;
             }
             _ => {}
         }
@@ -4329,6 +4536,15 @@ fn errors_block(text: &str) -> Option<(String, usize)> {
 /// found in the blanked block, so a `message:` inside the extensions
 /// string is not mistaken for the block's own.
 fn errors_block_values(block: &str) -> Vec<(String, usize)> {
+    errors_block_entries(block)
+        .into_iter()
+        .map(|(_, content, at)| (content, at))
+        .collect()
+}
+
+/// As [`errors_block_values`], each value with whether it is the
+/// `extensions` selection (true) or the `message` (false).
+fn errors_block_entries(block: &str) -> Vec<(bool, String, usize)> {
     let code = crate::graphql::blank(block);
     let bytes = block.as_bytes();
     // No trailing `\s*`: the blanked string after the colon is spaces too,
@@ -4336,6 +4552,7 @@ fn errors_block_values(block: &str) -> Vec<(String, usize)> {
     let key_re = Regex::new(r"\b(?:message|extensions)\s*:").unwrap();
     let mut out = Vec::new();
     for m in key_re.find_iter(&code) {
+        let extensions = m.as_str().starts_with("extensions");
         let mut at = m.end();
         while at < bytes.len() && bytes[at].is_ascii_whitespace() {
             at += 1;
@@ -4343,7 +4560,7 @@ fn errors_block_values(block: &str) -> Vec<(String, usize)> {
         if bytes[at..].starts_with(b"\"\"\"") {
             let start = at + 3;
             if let Some(len) = block[start..].find("\"\"\"") {
-                out.push((block[start..start + len].to_string(), start));
+                out.push((extensions, block[start..start + len].to_string(), start));
             }
         } else if bytes.get(at) == Some(&b'"') {
             let start = at + 1;
@@ -4354,7 +4571,7 @@ fn errors_block_values(block: &str) -> Vec<(String, usize)> {
             // An escaped quote is a quote in the mapping text; keep the byte
             // offsets by swapping the backslash for a space.
             let content = block[start..j.min(bytes.len())].replace("\\\"", " \"");
-            out.push((content, start));
+            out.push((extensions, content, start));
         }
     }
     out
@@ -4397,6 +4614,74 @@ fn readable_object(shape: &Value, shapes: &Object, depth: usize) -> bool {
         || get_arr(s, "allOf").map(|a| !a.is_empty()).unwrap_or(false)
 }
 
+/// A shape that declares a scalar `type` and nothing that could add
+/// properties: no property step resolves in it.
+fn is_scalar_shape(s: &Value) -> bool {
+    matches!(
+        get_str(s, "type"),
+        Some("string" | "number" | "integer" | "boolean" | "null")
+    ) && [
+        "properties",
+        "allOf",
+        "oneOf",
+        "anyOf",
+        "additionalProperties",
+    ]
+    .iter()
+    .all(|k| get(s, k).is_none())
+}
+
+/// The bodies a failed call to `op` can answer with: every documented
+/// error body (`errors[].shape_ref`) and, when its failure model reads the
+/// body (`in_body`), its success response too, since such a source reports
+/// a failure with a 2xx. A `oneOf`/`anyOf` success response counts once per
+/// branch, so a path the error branch carries resolves. Bodies are
+/// deduplicated by their resolved shape.
+fn failure_bodies(op: &Value, shapes: &Object, in_body: bool) -> Vec<Value> {
+    let mut candidates: Vec<Value> = get_arr(op, "errors")
+        .into_iter()
+        .flatten()
+        .filter_map(|e| get_str(e, "shape_ref"))
+        .map(|r| crate::json::object(vec![("$ref", Value::from(r))]))
+        .collect();
+    if in_body {
+        if let Some(body) = success_body(op) {
+            let branches = deref_shape(&body, shapes)
+                .and_then(|root| get_arr(root, "oneOf").or_else(|| get_arr(root, "anyOf")))
+                .cloned();
+            match branches {
+                Some(b) if !b.is_empty() => candidates.extend(b),
+                _ => candidates.push(body),
+            }
+        }
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    candidates
+        .into_iter()
+        .filter(|b| {
+            seen.insert(
+                deref_shape(b, shapes)
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| b.to_string()),
+            )
+        })
+        .collect()
+}
+
+/// The success response body an operation documents: an inline or
+/// referenced branch (`referenced_shape`), else its `shape_ref`.
+fn success_body(op: &Value) -> Option<Value> {
+    let response = get(op, "response")?;
+    if let Some(branch) = get(response, "referenced_shape") {
+        return Some(match branch.as_str() {
+            Some(r) => crate::json::object(vec![("$ref", Value::from(r))]),
+            None => branch.clone(),
+        });
+    }
+    let r = get_str(response, "shape_ref")?;
+    Some(crate::json::object(vec![("$ref", Value::from(r))]))
+}
+
 #[derive(Debug, PartialEq)]
 enum PathResolves {
     Yes,
@@ -4426,6 +4711,9 @@ fn resolve_error_path(shape: &Value, shapes: &Object, steps: &[ErrorPathStep]) -
             ErrorPathStep::Prop(name) => name,
             ErrorPathStep::Item => continue,
         };
+        if is_scalar_shape(cur) {
+            return PathResolves::No;
+        }
         if !readable_object(cur, shapes, 0) {
             return PathResolves::CannotTell;
         }
@@ -4474,7 +4762,10 @@ fn body_properties(shape: &Value, shapes: &Object, depth: usize, out: &mut Vec<S
 /// The `@source` block covers every included operation whose `@connect`
 /// names that source; a `@connect`'s own `errors` block covers that one
 /// operation. The documented bodies are the non-null `errors[].shape_ref`s
-/// of those operations (ADR 0043 keeps inline ones). With no documented
+/// of those operations (ADR 0043 keeps inline ones) and, for an operation
+/// whose failure model reads the body, its success response, each branch of
+/// a `oneOf`/`anyOf` on its own: such a source fails inside a 2xx, so its
+/// failure body is that response or one of its branches. With no documented
 /// body there is nothing to check against and the block is silent. A body
 /// that cannot say which properties it carries (free-form, `oneOf`,
 /// `additionalProperties`) counts as resolving: the rule must never fire on
@@ -4503,13 +4794,6 @@ fn lint_error_paths(
         .flatten()
         .filter_map(|o| get_str(o, "key").map(|k| (k, o)))
         .collect();
-    let error_refs = |op: &Value| -> Vec<String> {
-        get_arr(op, "errors")
-            .into_iter()
-            .flatten()
-            .filter_map(|e| get_str(e, "shape_ref").map(str::to_string))
-            .collect()
-    };
 
     // Judge one errors block against the documented bodies of the
     // operations it covers. `line_at` maps a byte offset in `block` to its
@@ -4517,18 +4801,17 @@ fn lint_error_paths(
     let judge = |label: &str,
                  block: &str,
                  line_at: &dyn Fn(usize) -> usize,
-                 refs: &[String],
+                 covering: &[Value],
                  covered: usize,
                  findings: &mut Findings| {
-        let mut bodies: Vec<Value> = Vec::new();
+        let mut bodies: Vec<&Value> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
-        for r in refs {
-            let reference = crate::json::object(vec![("$ref", Value::from(r.as_str()))]);
-            let key = deref_shape(&reference, shapes)
+        for b in covering {
+            let key = deref_shape(b, shapes)
                 .map(|s| s.to_string())
-                .unwrap_or_else(|| r.clone());
+                .unwrap_or_else(|| b.to_string());
             if seen.insert(key) {
-                bodies.push(reference);
+                bodies.push(b);
             }
         }
         if bodies.is_empty() {
@@ -4554,7 +4837,7 @@ fn lint_error_paths(
                 findings.warn(
                     "error-path-unresolved",
                     format!(
-                        "`{}` in {} resolves in no documented error body ({} distinct {} checked across the {} {} it covers; documented error bodies carry: {}); take the path from the operation's errors[].shape_ref in .factory/inventory.json (schema-authoring.md § Errors)",
+                        "`{}` in {} resolves in no documented failure body ({} distinct {} checked across the {} {} it covers: the error bodies, and the success body where the failure model reads the body; together they carry: {}); take the path from the operation's errors[].shape_ref, or its response under a body failure model, in .factory/inventory.json (schema-authoring.md § Errors)",
                         path.text,
                         label,
                         bodies.len(),
@@ -4571,7 +4854,7 @@ fn lint_error_paths(
     };
 
     // (source name) -> documented error refs and covered-operation count.
-    let mut by_source: HashMap<String, (Vec<String>, usize)> = HashMap::new();
+    let mut by_source: HashMap<String, (Vec<Value>, usize)> = HashMap::new();
     for (key, entry) in get_obj(selection, "operations").into_iter().flatten() {
         if !truthy(get(entry, "include")) {
             continue;
@@ -4593,7 +4876,9 @@ fn lint_error_paths(
             Some(o) => *o,
             None => continue,
         };
-        let refs = error_refs(op);
+        let in_body =
+            crate::failure_model::effective(selection, key).is_some_and(|m| m.signal.in_body());
+        let refs = failure_bodies(op, shapes, in_body);
         if let Some(source) = connect_source(&field_text) {
             let slot = by_source.entry(source).or_default();
             slot.0.extend(refs.iter().cloned());
@@ -4775,17 +5060,6 @@ fn lint_success_paths(
         .flatten()
         .filter_map(|o| get_str(o, "key").map(|k| (k, o)))
         .collect();
-    let success_body = |op: &Value| -> Option<Value> {
-        let response = get(op, "response")?;
-        if let Some(branch) = get(response, "referenced_shape") {
-            return Some(match branch.as_str() {
-                Some(r) => crate::json::object(vec![("$ref", Value::from(r))]),
-                None => branch.clone(),
-            });
-        }
-        let r = get_str(response, "shape_ref")?;
-        Some(crate::json::object(vec![("$ref", Value::from(r))]))
-    };
     // The paths of one expression that have no `??` fallback after them.
     let unguarded = |content: &str| -> Vec<ErrorPath> {
         error_mapping_paths(content)
@@ -5014,8 +5288,8 @@ fn lint_failure_model(
             );
         }
     }
-    let reads = |expr: &str, steps: &[String]| -> bool {
-        error_mapping_paths(expr).iter().any(|p| {
+    let names = |paths: &[ErrorPath], steps: &[String]| -> bool {
+        paths.iter().any(|p| {
             let props: Vec<&str> = p
                 .steps
                 .iter()
@@ -5027,6 +5301,7 @@ fn lint_failure_model(
             props.len() == steps.len() && props.iter().zip(steps).all(|(a, b)| *a == b)
         })
     };
+    let reads = |expr: &str, steps: &[String]| names(&is_success_paths(expr), steps);
 
     // (where the governing expression is, the model) -> operations.
     let mut unapplied: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
@@ -5112,15 +5387,40 @@ fn lint_failure_model(
                     ),
                 ),
             };
-            // The mapping is inside each value's string literal.
-            let values = block
+            // The mapping is inside each value's string literal; an
+            // `extensions` selection also reads bare paths.
+            let paths: Vec<ErrorPath> = block
                 .as_deref()
-                .map(errors_block_values)
-                .unwrap_or_default();
+                .map(errors_block_entries)
+                .unwrap_or_default()
+                .into_iter()
+                .flat_map(|(extensions, v, _)| {
+                    let mut p = error_mapping_paths(&v);
+                    if extensions {
+                        p.extend(selection_bare_paths(&v));
+                    }
+                    p
+                })
+                .collect();
+            // A path no body of this operation carries need not be read: the
+            // model's message list serves every operation it governs, and
+            // one operation's failure may lack some of them.
+            let bodies = failure_bodies(op, &shapes, model.signal.in_body());
             let read = |path: &str| {
                 failure_model::parse_path(path).is_some_and(|steps| {
                     let props = failure_model::props(&steps);
-                    values.iter().any(|(v, _)| reads(v, &props))
+                    let as_error: Vec<ErrorPathStep> = steps
+                        .iter()
+                        .map(|s| match s {
+                            failure_model::Step::Prop(n) => ErrorPathStep::Prop(n.clone()),
+                            failure_model::Step::Item => ErrorPathStep::Item,
+                        })
+                        .collect();
+                    names(&paths, &props)
+                        || (!bodies.is_empty()
+                            && bodies.iter().all(|b| {
+                                resolve_error_path(b, &shapes, &as_error) == PathResolves::No
+                            }))
                 })
             };
             for path in &model.message {

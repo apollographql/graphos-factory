@@ -50,7 +50,7 @@ pub const USAGE: &str = "usage: graphos-factory-core <command> [args]
   serialization [workspace] [--json]                   read-only: per body-sending write, whether each argument's value is proven at its own body pointer, query key, path or header placeholder by an executed e2e case, omission and explicit null included; the standalone form of the write_body_proof evidence layer; exit 1 on any gap
   render     [workspace] --out DIR [--unit]
   scaffold   [workspace] [--op KEY]… [--force] [--dry-run] [--json]   a case, a stub and a unit entry per selected operation, from the shapes; --op batch:<Shape> a $batch connector's proving case
-             --op KEY --status CODE|all-missing        error cases, each with `# expect-upstream-status`
+             --op KEY --status CODE|all-missing|failure   error cases, each with `# expect-upstream-status`; failure: the 2xx answer a body failure model reads as failed
   selection  draft [workspace] [--op KEY]… [--links | --envelopes] [--force] [--dry-run] [--json]   propose a response.envelope per included operation and a links: entry per candidate_entity_link fact, as hints to confirm
              set [workspace] --op KEY… --include true|false [--dry-run] [--json]   toggle an operation's include flag in place
              review [workspace] [--candidate FILE --expect-input TOKEN] [--expect-review TOKEN]   read-only JSON selection review

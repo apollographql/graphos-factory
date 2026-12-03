@@ -739,3 +739,25 @@ documentation and record it as `defaults.failure` (schema-authoring.md §
 Errors). Write the `isSuccess` and `errors.message` it calls for, and prove it
 with a case whose stub answers 200 with a real recorded failure. A
 `selection draft` proposal is a starting point, not the answer.
+
+## A realistic success failed the unit runner
+
+**Seen on:** a SQL statement API, 2026-12-03.
+
+The statement operations report a failed statement with a 200 whose
+`status.error` object is present; a success has no `error` at all. Under
+that confirmed error-object model the scaffolded success samples were
+failures (the sampler fills every documented property), and a corrected
+sample that left `error` out failed `rover connector test` instead: the
+selection still maps `status { error { … } }`, and the runner fails a case
+on any mapping problem it was not told to expect (`Property .error not
+found in object`, location `Selection`). The e2e case passed all along: the
+router just returns null there.
+
+**Rule:** a success sample leaves the error object out, and its unit entry
+declares the one problem that raises, with `contains_message` and `path`
+(an exact `message` never matches). Scaffold does both under a confirmed
+model, and lint's `unit-expected-problem` refuses any other declared
+problem. The failure itself is an e2e case, `<case>_failure`: the runner
+fails any unit entry whose 2xx answer the connector reads as a failure
+(testing.md § Samples under a failure model).

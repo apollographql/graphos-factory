@@ -59,6 +59,15 @@
 //! 0077): per status a case whose first line is `# expect-upstream-status:
 //! CODE`, and a stub answering CODE with the documented error body, if any.
 //! No unit entry: rover cannot set a response status.
+//!
+//! Under a confirmed failure model read from the body (ADR 0146), the
+//! success samples follow the model: an error object is left out (the unit
+//! entry then declares, in `expect.problems`, the one problem the
+//! selection's read of it raises), a flag or a code carries its success
+//! value. A plain run also writes `<case>_failure`, an e2e case whose stub
+//! answers the success status with the signal filled, its arguments
+//! sampled apart (`id-200`); `--op KEY --status failure` writes that case
+//! alone, for an operation that already has its success case.
 
 use crate::args::{Args, Flags};
 use crate::json::{get, get_arr, get_obj, get_str, obj, truthy, Object};
@@ -74,7 +83,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 /// The usage text: `scaffold --help` prints it on stdout (ADR 0086).
-pub const USAGE: &str = "usage: scaffold [workspace] [--op KEY]… [--force] [--dry-run] [--json] [--status CODE|all-missing]";
+pub const USAGE: &str = "usage: scaffold [workspace] [--op KEY]… [--force] [--dry-run] [--json] [--status CODE|all-missing|failure]";
 
 fn usage(msg: &str) -> i32 {
     eprintln!("scaffold: {}", msg);
@@ -1104,16 +1113,39 @@ enum Unprojectable {
 /// Err as soon as a node needs the mapping language (`->` methods, `$(…)`),
 /// because the scaffold does not evaluate it, or names a key the payload
 /// lacks — asserting the partial object would claim the field is absent.
-fn project(nodes: &[Node], body: &Value) -> Result<Value, Unprojectable> {
+/// `absent` is the one path the body leaves out on purpose (a failure
+/// model's error object, which a success does not carry): a node at or
+/// under it is left out of the response, as rover leaves it out.
+fn project(
+    nodes: &[Node],
+    body: &Value,
+    absent: Option<&[String]>,
+) -> Result<Value, Unprojectable> {
+    project_at(nodes, body, &[], absent)
+}
+
+fn project_at(
+    nodes: &[Node],
+    body: &Value,
+    at: &[String],
+    absent: Option<&[String]>,
+) -> Result<Value, Unprojectable> {
     // A list root: the selection applies to every element.
     if let Value::Array(items) = body {
         return Ok(Value::Array(
             items
                 .iter()
-                .map(|i| project(nodes, i))
+                .map(|i| project_at(nodes, i, at, absent))
                 .collect::<Result<Vec<_>, _>>()?,
         ));
     }
+    let full = |key: &[String]| -> Vec<String> { at.iter().chain(key).cloned().collect() };
+    let left_out = |key: &[String]| {
+        absent.is_some_and(|a| {
+            let f = full(key);
+            f.len() >= a.len() && f[..a.len()] == *a
+        })
+    };
     let key_of = |n: &Node| -> Result<Vec<String>, Unprojectable> {
         if n.opaque || !n.methods.is_empty() {
             return Err(Unprojectable::MappingLanguage);
@@ -1132,13 +1164,16 @@ fn project(nodes: &[Node], body: &Value) -> Result<Value, Unprojectable> {
     let mut out = obj();
     for n in nodes {
         let key = key_of(n)?;
+        if dig(body, &key).is_none() && left_out(&key) {
+            continue;
+        }
         if n.rooted && n.alias.is_none() {
             let inner = dig(body, &key).ok_or_else(|| Unprojectable::MissingKey(key.join(".")))?;
             let children = n
                 .children
                 .as_deref()
                 .ok_or(Unprojectable::MappingLanguage)?;
-            match project(children, inner)? {
+            match project_at(children, inner, &full(&key), absent)? {
                 Value::Object(o) => out.extend(o),
                 // `$.items { … }` alone: the connector returns the list itself.
                 list @ Value::Array(_) if nodes.len() == 1 => return Ok(list),
@@ -1153,10 +1188,10 @@ fn project(nodes: &[Node], body: &Value) -> Result<Value, Unprojectable> {
                 Value::Array(items) => Value::Array(
                     items
                         .iter()
-                        .map(|i| project(children, i))
+                        .map(|i| project_at(children, i, &full(&key), absent))
                         .collect::<Result<Vec<_>, _>>()?,
                 ),
-                Value::Object(_) => project(children, value)?,
+                Value::Object(_) => project_at(children, value, &full(&key), absent)?,
                 Value::Null => Value::Null,
                 _ => return Err(Unprojectable::MappingLanguage),
             },
@@ -1165,6 +1200,50 @@ fn project(nodes: &[Node], body: &Value) -> Result<Value, Unprojectable> {
         out.insert(name, mapped);
     }
     Ok(Value::Object(out))
+}
+
+/// Whether the selection reads `path` (a body path from the root) or
+/// anything under it: a node whose wire path, below the path of the node
+/// it sits in (`at`), reaches it.
+fn selection_reads(nodes: &[Node], at: &[String], path: &[String]) -> bool {
+    nodes.iter().any(|n| {
+        let Some(key) = &n.key else {
+            return false;
+        };
+        let full: Vec<String> = at.iter().chain(key).cloned().collect();
+        let n_ = full.len().min(path.len());
+        if full[..n_] != path[..n_] {
+            return false;
+        }
+        full.len() >= path.len()
+            || n.children
+                .as_deref()
+                .is_some_and(|c| selection_reads(c, &full, path))
+    })
+}
+
+/// The values the source documents for a failure model's signal property
+/// (its `enum`, through `$ref`s and arrays), in order: what a success or a
+/// failure sample may set it to when the model's own list does not say.
+fn signal_alternatives(
+    model: &crate::failure_model::Model,
+    body_shape: Option<&str>,
+    shapes: &Object,
+) -> Vec<Value> {
+    let Some(sr) = body_shape else {
+        return Vec::new();
+    };
+    let mut at = crate::json::object(vec![("$ref", Value::from(sr))]);
+    for seg in model.steps() {
+        match prop_shape(&at, &seg, shapes) {
+            Some(next) => at = next,
+            None => return Vec::new(),
+        }
+    }
+    deref(&at, shapes)
+        .and_then(|leaf| get_arr(leaf, "enum"))
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// The selection with only `wire` kept — at the top for a node, among the
@@ -1930,7 +2009,7 @@ pub fn main(argv: &[String]) -> i32 {
     // `--status CODE|all-missing` (ADR 0077): error cases for one operation.
     let status_arg: Option<String> = args.get("status").map(str::to_string);
     if args.has("status") && status_arg.is_none() {
-        return usage("--status needs a status code (404) or all-missing");
+        return usage("--status needs a status code (404), all-missing or failure");
     }
     if status_arg.is_some() && only.len() != 1 {
         return usage(
@@ -2424,46 +2503,62 @@ pub fn main(argv: &[String]) -> i32 {
             schema: &target_schema,
             shapes: &shapes,
         };
-        let sample_args =
-            |with_optional: bool, required_only: bool| -> Vec<(Arg, Option<Sample>)> {
-                args_decl
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, a)| !required_only || a.is_required())
-                    .map(|(i, a)| {
-                        let shape = arg_shape(a);
-                        let mut hint = hint_for(a);
-                        if hint.type_.is_none() {
-                            hint = hint_of(shape.as_ref(), &shapes);
-                            if is_path_arg(&a.name) {
-                                hint.format = None;
-                                hint.enum_first = None;
-                            }
+        let sample_args = |with_optional: bool,
+                           required_only: bool,
+                           offset: usize|
+         -> Vec<(Arg, Option<Sample>)> {
+            args_decl
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| !required_only || a.is_required())
+                .map(|(i, a)| {
+                    let shape = arg_shape(a);
+                    let mut hint = hint_for(a);
+                    if hint.type_.is_none() {
+                        hint = hint_of(shape.as_ref(), &shapes);
+                        if is_path_arg(&a.name) {
+                            hint.format = None;
+                            hint.enum_first = None;
                         }
-                        (
-                            a.clone(),
-                            sample_for(
-                                a,
-                                &schema,
-                                i + sample_offset,
-                                &hint,
-                                &inputs,
-                                shape.as_ref(),
-                                with_optional,
-                            ),
-                        )
-                    })
-                    .collect()
-            };
+                    }
+                    (
+                        a.clone(),
+                        sample_for(
+                            a,
+                            &schema,
+                            i + offset,
+                            &hint,
+                            &inputs,
+                            shape.as_ref(),
+                            with_optional,
+                        ),
+                    )
+                })
+                .collect()
+        };
         // Required arguments only, and inside an input object its required
         // fields only: the minimal case's values.
-        let minimal_samples: Vec<(Arg, Sample)> = sample_args(false, true)
+        let minimal_samples: Vec<(Arg, Sample)> = sample_args(false, true, sample_offset)
             .into_iter()
             .filter_map(|(a, s)| s.map(|s| (a, s)))
             .collect();
         // Arguments and their samples.
         let mut samples: Vec<(Arg, Sample)> = Vec::new();
-        for (a, s) in sample_args(true, false) {
+        // The in-band failure case's values, apart from the success case's:
+        // `id-200` for a failure the source answers 200 (ADR 0146).
+        let success_code: usize = get(op, "response")
+            .and_then(|r| get(r, "status"))
+            .and_then(|s| match s {
+                Value::String(x) => x.parse().ok(),
+                other => other.as_u64().map(|n| n as usize),
+            })
+            .unwrap_or(200);
+        let mut failure_samples: Vec<(Arg, Sample)> =
+            sample_args(true, false, success_code.saturating_sub(1))
+                .into_iter()
+                .filter_map(|(a, s)| s.map(|s| (a, s)))
+                .collect();
+        for (a, s) in sample_args(true, false, sample_offset) {
             match s {
                 Some(s) => samples.push((a, s)),
                 None => notes.push(format!(
@@ -2490,6 +2585,7 @@ pub fn main(argv: &[String]) -> i32 {
             .and_then(|_| args_decl.iter().find(|a| a.name == sparse_param).cloned());
         if sparse_arg.is_some() {
             samples.retain(|(a, _)| a.name != sparse_param);
+            failure_samples.retain(|(a, _)| a.name != sparse_param);
         }
         let sample_of = |chosen: &[(Arg, Sample)], name: &str| -> Option<Sample> {
             chosen
@@ -2670,6 +2766,82 @@ pub fn main(argv: &[String]) -> i32 {
                 "the spec documents no response body for {}; the stub answers {} with no body, and the scaffold writes no unit entry (lint missing-unit: apiResponseBody would have to carry every selected key) — the e2e case proves it",
                 status, status
             )),
+        }
+
+        // The failure model (ADR 0146). The body above fills every
+        // documented property, so under a model read from the body it
+        // carries the failure signal too: an error object filled in, a flag
+        // at its failing value. The success samples (the stubs and the unit
+        // entry) leave the error object out, or set the flag or code to its
+        // success value; the sampled body, the signal filled, becomes the
+        // in-band failure case below. Only a confirmed model: an unconfirmed
+        // one may name an ordinary field.
+        let failure_model =
+            crate::failure_model::effective(&selection, key).filter(|m| m.signal.in_body());
+        // The error object a success leaves out, which the selection may
+        // still read: the unit entry declares the problem that read raises.
+        let mut absent_signal: Option<Vec<String>> = None;
+        // The in-band failure case's body, or why there is none.
+        let mut failure_body: Result<Value, String> = Err(
+            "its failure model is not read from the body (http-status, or none declared); `--status default` writes its non-2xx case".to_string(),
+        );
+        if let Some(m) = &failure_model {
+            failure_body = Err(format!(
+                "the inventory documents no JSON {} body to carry the failure",
+                status
+            ));
+            if !m.confirmed {
+                failure_body = Err(format!(
+                    "its failure model ({}) is not confirmed; confirm it with the user first",
+                    m.describe()
+                ));
+                notes.push(format!(
+                    "the failure model for {} ({}) is not confirmed, so the samples ignore it and the success body may carry the failure signal; confirm the model with the user, then `scaffold --op {} --force`",
+                    key,
+                    m.describe(),
+                    key
+                ));
+            } else if let (Some(b), true) = (body.as_mut(), status.starts_with('2')) {
+                let alternatives = signal_alternatives(m, body_shape, &shapes);
+                let sampled = b.clone();
+                match m.make_success(b, &alternatives) {
+                    Ok(()) => {
+                        if m.signal == crate::failure_model::Signal::ErrorObject {
+                            absent_signal = Some(m.steps());
+                        }
+                        if *b != sampled {
+                            notes.push(format!(
+                                "the success samples follow the failure model ({}): {}",
+                                m.describe(),
+                                if m.signal == crate::failure_model::Signal::ErrorObject {
+                                    "the error object is left out, as a success sends it"
+                                } else {
+                                    "the signal carries its success value"
+                                }
+                            ));
+                        }
+                    }
+                    Err(e) => notes.push(format!(
+                        "the success samples could not be made a success under the failure model ({}): {} — fix the stub and the unit body by hand",
+                        m.describe(),
+                        e
+                    )),
+                }
+                let payload = crate::failure_model::payload_path(&selection_text);
+                let mut failed = sampled;
+                failure_body = match m.make_failure(&mut failed, &alternatives, payload.as_deref())
+                {
+                    Ok(()) => Ok(failed),
+                    Err(e) => {
+                        let why = format!(
+                            "{} — record a real failure with `probe` and write the case by hand",
+                            e
+                        );
+                        notes.push(format!("no in-band failure case: {}", why));
+                        Err(why)
+                    }
+                };
+            }
         }
 
         // The stub's request matcher.
@@ -3079,7 +3251,27 @@ pub fn main(argv: &[String]) -> i32 {
                         format!("?{}", query_string.join("&"))
                     }
                 );
-                let mapped = match project(&nodes, body_value) {
+                // The problem rover reports when the selection reads the
+                // error object a success leaves out. Declared only when the
+                // object itself is what the body lacks: a body that lacks
+                // its parent too would hide the parent's other fields.
+                let problem: Option<Vec<String>> = absent_signal
+                    .as_ref()
+                    .filter(|p| selection_reads(&nodes, &[], p))
+                    .and_then(|p| {
+                        let missing = crate::failure_model::first_missing(body_value, p)?;
+                        if missing != *p {
+                            notes.push(format!(
+                                "the success body lacks `{}`, not only the failure model's error object `{}`; fill `{}` by hand so the unit entry tests its other fields",
+                                missing.join("."),
+                                p.join("."),
+                                missing.join(".")
+                            ));
+                            return None;
+                        }
+                        Some(missing)
+                    });
+                let mapped = match project(&nodes, body_value, problem.as_deref()) {
                     Ok(m) => Some(m),
                     Err(Unprojectable::MappingLanguage) => {
                         notes.push("the selection uses the mapping language (`->` or `$(…)`); the unit entry asserts no connectorResponse (lint unit-no-response) — write it by hand".to_string());
@@ -3152,6 +3344,16 @@ pub fn main(argv: &[String]) -> i32 {
                         indent(m, 8)
                     ));
                 }
+                if let Some(p) = &problem {
+                    // `contains_message` with `path`: rover matches an
+                    // exact `message` against the whole problem, which also
+                    // carries `count` and `location`, so it never matches.
+                    unit.push_str(&format!(
+                        "      problems:\n        # a success leaves out the failure model's error object, which the selection reads\n        - contains_message: \"Property .{} not found\"\n          path: {}\n",
+                        p.last().map(String::as_str).unwrap_or(""),
+                        p.join(".")
+                    ));
+                }
                 Some(unit)
             }
             _ => None,
@@ -3207,6 +3409,132 @@ pub fn main(argv: &[String]) -> i32 {
                 })
             }
             _ => None,
+        };
+        // The in-band failure case (ADR 0146): under a confirmed model read
+        // from the body, the source answers a failure with a 2xx, so the
+        // case that proves `isSuccess` and `errors` stubs that 2xx with the
+        // signal filled. An e2e case, never a unit entry: rover's runner
+        // asserts that a 2xx is a success, so a unit entry for a failure
+        // answered 200 fails whatever the connector does. Its arguments
+        // are sampled apart from the success case's (`id-200`), so the two
+        // stubs never match the same request.
+        let fcase = format!("{}_failure", case);
+        let failure_plan: Result<Plan, (bool, String)> = match &failure_body {
+            Err(why) => Err((false, why.clone())),
+            Ok(fbody) => (|| {
+                let code: usize = status.parse().unwrap_or(200);
+                let fsamples = &failure_samples;
+                let mut fpath = path_template.clone();
+                for (a, s) in fsamples {
+                    fpath = fpath.replace(&format!("{{$args.{}}}", a.name), &urlencode(&s.wire()));
+                }
+                let mut req = obj();
+                req.insert("method".into(), Value::from(method.as_str()));
+                req.insert("urlPath".into(), Value::from(fpath.as_str()));
+                if let Some(h) = header_matcher(&cred) {
+                    req.insert("headers".into(), h);
+                }
+                let qp = query_matchers(fsamples);
+                if !qp.is_empty() {
+                    req.insert("queryParameters".into(), Value::Object(qp));
+                }
+                if let Some(b) = stub_body(fsamples) {
+                    req.insert(
+                        "bodyPatterns".into(),
+                        Value::Array(vec![crate::json::object(vec![("equalToJson", b)])]),
+                    );
+                }
+                let req = Value::Object(req);
+                let planned = std::iter::once(&mapping)
+                    .chain(minimal.as_ref().map(|(_, _, m)| m))
+                    .chain(narrowed.as_ref().map(|p| &p.mapping))
+                    .chain(plans.iter().map(|p| &p.mapping));
+                if planned.into_iter().any(|m| m["request"] == req) {
+                    return Err((
+                        true,
+                        "its stub would match exactly the requests the success stub matches (no argument the scaffold can vary), so WireMock could answer either; write it by hand with distinct matchers or a WireMock scenario".to_string(),
+                    ));
+                }
+                if let Some(other) = existing_request_collision(&mapping_dir, &req) {
+                    return Err((
+                        true,
+                        format!(
+                            "its stub would match exactly the requests {} matches, so WireMock could answer either; give the two stubs distinct matchers by hand",
+                            other
+                        ),
+                    ));
+                }
+                let mut fnotes = Vec::new();
+                let resp = stub_response(&status, Some(fbody), &mut fnotes);
+                let model = failure_model
+                    .as_ref()
+                    .map(|m| m.describe())
+                    .unwrap_or_default();
+                let fmapping = crate::json::object(vec![
+                    ("request", req),
+                    ("response", Value::Object(resp)),
+                    (
+                        "metadata",
+                        serde_json::json!({ "x-scaffold": format!(
+                            "{}: generated by graphos-factory-core scaffold: the in-band failure case of {} under the failure model ({}); placeholder values — audit before committing",
+                            today, key, model
+                        ) }),
+                    ),
+                ]);
+                let doc = format!(
+                    "# expect-upstream-status: {code}\n# scaffold: the in-band failure case of {key} — the stub answers {code} with a body the failure model ({model}) reads as a failure; the snapshot must show an `errors` entry, not nulls. Audit, then e2e.sh --generate.\n{document}",
+                    code = code,
+                    key = key,
+                    model = model,
+                    document = document_for(
+                        fsamples,
+                        "Placeholder values chosen to be valid and apart from the success case's, so\n# the two stubs never match the same request.",
+                    ),
+                );
+                Ok(Plan {
+                    key: key.clone(),
+                    case: fcase.clone(),
+                    document: doc,
+                    mapping: fmapping,
+                    unit_entry: None,
+                    target: String::new(),
+                    notes: fnotes,
+                    extra: Vec::new(),
+                })
+            })(),
+        };
+        let fcase_exists = case_dir.join(format!("{}.graphql", fcase)).exists()
+            || mapping_dir.join(format!("{}.json", fcase)).exists();
+        if pass.as_deref() == Some("failure") {
+            match failure_plan {
+                _ if fcase_exists && !force => {
+                    skipped.push((key.clone(), format!("tests/cases/{}.graphql exists", fcase)))
+                }
+                Ok(p) => plans.push(p),
+                Err((true, why)) => {
+                    invalid.push((key.clone(), format!("the in-band failure case: {}", why)))
+                }
+                Err((false, why)) => {
+                    skipped.push((key.clone(), format!("no in-band failure case: {}", why)))
+                }
+            }
+            continue;
+        }
+        let failure_plan = match failure_plan {
+            Ok(p) if fcase_exists && !force => {
+                let _ = p;
+                notes.push(format!(
+                    "tests/cases/{}.graphql exists; the in-band failure case is left as it is",
+                    fcase
+                ));
+                None
+            }
+            Ok(p) => Some(p),
+            Err((true, why)) => {
+                notes.push(format!("no in-band failure case: {}", why));
+                None
+            }
+            Err((false, _)) => None,
         };
         if let Some(status) = pass {
             let _ = (&unit_entry, &narrowed, &minimal);
@@ -3312,6 +3640,7 @@ pub fn main(argv: &[String]) -> i32 {
             notes,
             extra: Vec::new(),
         });
+        plans.extend(failure_plan);
         plans.extend(narrowed);
         if let Some((mcase, mdoc, mmapping)) = minimal {
             plans.push(Plan {

@@ -5137,11 +5137,109 @@ fn an_error_path_the_documented_bodies_lack_is_a_warning_at_its_line() {
         "`$.detail`",
         "the @source(name: \"widget_co\") errors block",
         "1 distinct body checked across the 2 operations it covers",
-        "documented error bodies carry: message",
-        "errors[].shape_ref in .factory/inventory.json",
+        "together they carry: message",
+        "errors[].shape_ref",
     ] {
         assert!(message.contains(part), "{:?} lacks {:?}", message, part);
     }
+}
+
+/// A source that reports a failure inside a 200: each operation's
+/// success response is a `oneOf` of its payload and an error body carrying
+/// `errorInfo`, beside a documented 401 `{ message }`.
+fn in_band_bodies() -> Value {
+    let mut inv = errpath_inventory(
+        json!([err_ref("401", "Unauthorized")]),
+        json!([err_ref("401", "Unauthorized")]),
+        json!({
+            "Unauthorized": {"type": "object", "properties": {"message": {"type": "string"}}},
+            "WidgetList": {"type": "object", "properties": {
+                "success": {"type": "boolean"},
+                "results": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}}}}}},
+            "Widget": {"type": "object", "properties": {
+                "success": {"type": "boolean"}, "results": {"type": "object", "properties": {"id": {"type": "string"}}}}},
+            "Failed": {"type": "object", "properties": {
+                "success": {"type": "boolean"},
+                "errors": {"type": "array", "items": {"type": "string"}},
+                "errorInfo": {"type": "object", "properties": {"code": {"type": "string"}, "message": {"type": "string"}}}}},
+            "ListResponse": {"oneOf": [{"$ref": "#/shapes/WidgetList"}, {"$ref": "#/shapes/Failed"}]},
+            "GetResponse": {"oneOf": [{"$ref": "#/shapes/Widget"}, {"$ref": "#/shapes/Failed"}]}
+        }),
+    );
+    for (op, shape) in [(0, "ListResponse"), (1, "GetResponse")] {
+        inv["operations"][op]["response"] = json!({
+            "status": "200", "content_type": "application/json",
+            "shape_ref": format!("#/shapes/{}", shape)
+        });
+    }
+    inv
+}
+
+fn errpath_findings_under(
+    failure: &str,
+    sdl: &str,
+    inv: &Value,
+) -> Vec<(String, Option<usize>, String)> {
+    let selection = ERRPATH_SELECTION.replace(
+        "  opaque_json_policy: forbid\n",
+        &format!("  opaque_json_policy: forbid\n{}", failure),
+    );
+    lint(vec![
+        ("widget-co.graphql", s(sdl)),
+        (".factory/selection.yaml", s(&selection)),
+        (
+            ".factory/inventory.json",
+            s(&graphos_factory_core::json::pretty(inv)),
+        ),
+    ])
+    .findings
+    .into_iter()
+    .filter(|f| f.rule == "error-path-unresolved")
+    .map(|f| (f.message, f.line, f.severity))
+    .collect()
+}
+
+/// Under a failure model read from the body, the failure body is the 200's
+/// error branch, so a path only that branch carries resolves; under
+/// http-status (no model) it does not, and a path no branch carries never
+/// does. A property of a string (`errors` is a list of codes) resolves in
+/// nothing.
+#[test]
+fn an_error_path_the_success_responses_error_branch_carries_resolves_under_a_body_model() {
+    const BODY_FLAG: &str = "  failure:\n    signal: body-flag\n    path: success\n    success: true\n    message: errorInfo.message\n    confirmed: true\n";
+    let sdl =
+        |message: &str| errpath_sdl(&errors_arg("  ", message, &["code: $.errorInfo.code"]), "");
+    let paths = |found: Vec<(String, Option<usize>, String)>| -> Vec<String> {
+        found
+            .into_iter()
+            .map(|(m, _, _)| m[..m.find(" in ").unwrap()].to_string())
+            .collect()
+    };
+    let inband = sdl("$($.errorInfo.message ?? $.message ?? 'failed')");
+    assert_eq!(
+        errpath_findings_under(BODY_FLAG, &inband, &in_band_bodies()),
+        Vec::new()
+    );
+    assert_eq!(
+        paths(errpath_findings_under("", &inband, &in_band_bodies())),
+        vec!["`$.errorInfo.message`", "`$.errorInfo.code`"]
+    );
+    let found = errpath_findings_under(
+        BODY_FLAG,
+        &sdl("$($.detail ?? $.errors->first.message ?? 'failed')"),
+        &in_band_bodies(),
+    );
+    assert_eq!(
+        paths(found.clone()),
+        vec!["`$.detail`", "`$.errors->first.message`"]
+    );
+    assert!(
+        found[0]
+            .0
+            .contains("4 distinct bodies checked across the 2 operations"),
+        "{}",
+        found[0].0
+    );
 }
 
 #[test]

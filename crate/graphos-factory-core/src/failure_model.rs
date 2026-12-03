@@ -468,6 +468,224 @@ impl Model {
     }
 }
 
+/// Samples under a model (ADR 0146). `scaffold` builds a 2xx body by
+/// filling every documented property, so under a model read from the body
+/// its "success" carries the failure signal (an error object filled in, a
+/// flag at its failing value). These turn a sampled body into the success
+/// and the failure the model describes. `alternatives` are the values the
+/// source documents for the signal's property (an `enum`), tried in order
+/// when the model's own `success` or `failing` list does not name the one
+/// to write.
+impl Model {
+    /// Makes a sampled 2xx body a success: an error object left out (a
+    /// success does not carry one, and `null` would be a value the source
+    /// never sends), a flag or a code at a value the model reads as success.
+    pub fn make_success(&self, body: &mut Value, alternatives: &[Value]) -> Result<(), String> {
+        let steps = self.signal_steps()?;
+        match self.signal {
+            Signal::HttpStatus => return Ok(()),
+            Signal::ErrorObject => remove_at(body, &steps),
+            Signal::BodyFlag | Signal::BodyCode => {
+                let current = lookup(body, &steps).cloned();
+                let value = match (&self.success, &self.failing) {
+                    (Some(success), _) => first_of(success),
+                    (None, Some(failing)) => current
+                        .filter(|c| !listed(failing, c))
+                        .or_else(|| {
+                            alternatives
+                                .iter()
+                                .find(|a| !listed(failing, a))
+                                .cloned()
+                        })
+                        .ok_or_else(|| {
+                            format!(
+                                "the model names only failing values for `{}` and the source documents no other; set a success value by hand",
+                                steps.join(".")
+                            )
+                        })?,
+                    (None, None) => {
+                        return Err(format!(
+                            "the model names no success or failing value for `{}`",
+                            steps.join(".")
+                        ))
+                    }
+                };
+                set_at(body, &steps, value)?;
+            }
+        }
+        match self.body_fails(body) {
+            Some(true) => Err(format!(
+                "the sample still reads as a failure under {}",
+                self.describe()
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Makes a sampled 2xx body the failure the model describes: the error
+    /// object present (the sampled one kept, else one carrying the declared
+    /// message and code), a flag or code at a failing value, the first
+    /// declared message and the code filled where they are missing, and a
+    /// payload beside the signal nulled when the model reads a non-null one
+    /// as a partial answer that stays data.
+    pub fn make_failure(
+        &self,
+        body: &mut Value,
+        alternatives: &[Value],
+        payload: Option<&[String]>,
+    ) -> Result<(), String> {
+        let steps = self.signal_steps()?;
+        match self.signal {
+            Signal::HttpStatus => return Err("an http-status model reads no body".to_string()),
+            Signal::ErrorObject => {
+                if self.body_fails(body) != Some(true) {
+                    set_at(body, &steps, Value::Object(Object::new()))?;
+                }
+            }
+            Signal::BodyFlag | Signal::BodyCode => {
+                let value = match (&self.success, &self.failing) {
+                    (_, Some(failing)) => first_of(failing),
+                    (Some(success), None) => match first_of(success) {
+                        Value::Bool(b) => Value::Bool(!b),
+                        one => alternatives
+                            .iter()
+                            .find(|a| !listed(success, a))
+                            .cloned()
+                            .unwrap_or_else(|| match one {
+                                Value::Number(n) => {
+                                    Value::from(
+                                        n.as_i64().map_or(-1, |i| if i == 0 { 1 } else { -i }),
+                                    )
+                                }
+                                _ => Value::from("FAILED"),
+                            }),
+                    },
+                    (None, None) => {
+                        return Err(format!(
+                            "the model names no success or failing value for `{}`",
+                            steps.join(".")
+                        ))
+                    }
+                };
+                set_at(body, &steps, value)?;
+            }
+        }
+        let fills = self
+            .message
+            .first()
+            .map(|m| (m.as_str(), "failed"))
+            .into_iter()
+            .chain(self.code.as_deref().map(|c| (c, "FAILED")));
+        for (path, placeholder) in fills {
+            let Some(parsed) = parse_path(path) else {
+                continue;
+            };
+            if parsed.contains(&Step::Item) {
+                continue;
+            }
+            let at = props(&parsed);
+            if lookup(body, &at).is_none() {
+                let leaf = at.last().cloned().unwrap_or_default();
+                // A path the body cannot hold (a scalar in the way) is left
+                // out: the message is optional, the signal is not.
+                let _ = set_at(body, &at, Value::from(format!("{}-{}", leaf, placeholder)));
+            }
+        }
+        if self.answer_fails(body, payload) == Some(false) {
+            if let Some(p) = self.partial_payload(payload) {
+                set_at(body, p, Value::Null)?;
+            }
+        }
+        match self.answer_fails(body, payload) {
+            Some(true) => Ok(()),
+            _ => Err(format!(
+                "the sample does not read as a failure under {}",
+                self.describe()
+            )),
+        }
+    }
+
+    fn signal_steps(&self) -> Result<Vec<String>, String> {
+        let steps = self.steps();
+        if steps.is_empty() && self.signal.in_body() {
+            return Err(format!(
+                "the {} model declares no path",
+                self.signal.label()
+            ));
+        }
+        Ok(steps)
+    }
+}
+
+fn listed(list: &Value, v: &Value) -> bool {
+    match list {
+        Value::Array(values) => values.contains(v),
+        one => v == one,
+    }
+}
+
+fn first_of(list: &Value) -> Value {
+    match list {
+        Value::Array(values) => values.first().cloned().unwrap_or(Value::Null),
+        one => one.clone(),
+    }
+}
+
+/// Writes `value` at `steps`, creating the objects on the way. Err when a
+/// value that is not an object is in the way.
+fn set_at(body: &mut Value, steps: &[String], value: Value) -> Result<(), String> {
+    let Some((last, parents)) = steps.split_last() else {
+        return Err("an empty path".to_string());
+    };
+    let mut at = body;
+    for (i, s) in parents.iter().enumerate() {
+        let Value::Object(o) = at else {
+            return Err(format!("`{}` is not an object", steps[..i].join(".")));
+        };
+        at = o
+            .entry(s.clone())
+            .or_insert_with(|| Value::Object(Object::new()));
+    }
+    match at {
+        Value::Object(o) => {
+            o.insert(last.clone(), value);
+            Ok(())
+        }
+        _ => Err(format!("`{}` is not an object", parents.join("."))),
+    }
+}
+
+/// Removes the value at `steps`, if the body carries one.
+fn remove_at(body: &mut Value, steps: &[String]) {
+    let Some((last, parents)) = steps.split_last() else {
+        return;
+    };
+    let mut at = body;
+    for s in parents {
+        match at.get_mut(s.as_str()) {
+            Some(next) => at = next,
+            None => return,
+        }
+    }
+    if let Value::Object(o) = at {
+        o.remove(last);
+    }
+}
+
+/// The first property of `steps` that `body` lacks, as the path up to and
+/// including it: what a connector selection that reads `steps` reports as
+/// missing. `None` when the body carries the whole path.
+pub fn first_missing(body: &Value, steps: &[String]) -> Option<Vec<String>> {
+    let mut at = body;
+    for (i, s) in steps.iter().enumerate() {
+        match at.get(s.as_str()) {
+            Some(next) => at = next,
+            None => return Some(steps[..=i].to_vec()),
+        }
+    }
+    None
+}
+
 /// Where `steps` crosses an array without a `[]` in a documented body
 /// shape: the index to insert one at, the first such place. A path that
 /// leaves the documented properties is not judged.

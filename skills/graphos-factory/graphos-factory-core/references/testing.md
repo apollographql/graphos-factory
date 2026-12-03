@@ -332,12 +332,11 @@ snapshot comes from `e2e.sh --generate`, as for every case.
 **A failure the source answers with a 2xx needs its own case.** Under a
 `failure:` model read from the body (`body-flag`, `body-code`,
 `error-object`; schema-authoring.md § Errors), scaffold's `default` stub at
-500 tests the wrong answer: the source says "failed" with a 200. Record one
-real failure with `probe` (a bad id, a missing scope), keep its body in a
-stub answering 200, and generate the case. The snapshot must show an
-`errors` entry, not nulls. That one stub answers `default` for
-`failure-case-missing`, and lint's `failure-signal-untested` warns while no
-case has one.
+500 tests the wrong answer: the source says "failed" with a 200. Scaffold
+drafts the case that does, `<case>_failure` (§ Samples under a failure
+model, below). The snapshot must show an `errors` entry, not nulls. That one stub answers
+`default` for `failure-case-missing`, and lint's `failure-signal-untested`
+warns while no case has one.
 
 e2e.sh reads what WireMock actually served, before the snapshot diff. A
 status counts for an operation only when it answered **that operation's own
@@ -435,6 +434,40 @@ Stub bodies answer an **expansion boundary** the way the source does:
   misleading null;
 - a boundary whose default is still `unverified` is left out of the body,
   with a note.
+
+### Samples under a failure model
+
+The scaffold fills every property the shape documents, so a 2xx sample also
+carries the failure signal: an error object filled in, a flag at its failing
+value. Under a **confirmed** model read from the body (the operation's own
+`failure:`, else `defaults.failure`), scaffold follows the model instead:
+
+- **The success samples** (the stub, the minimal and narrowed stubs, the
+  unit body) leave an `error-object` out, as a success sends it, and set a
+  `body-flag` or `body-code` to the success value (`success`, else a value
+  the shape's `enum` offers that `failing` does not list). The note says so.
+- **The unit entry** declares the one mapping problem a correct connector
+  raises on that body: the selection still reads the error object, and
+  rover reports the missing property as a problem and fails the entry
+  unless it is declared (below). Its `connectorResponse` leaves the object
+  out, as rover does.
+- **`<case>_failure`**: an e2e case whose first line is
+  `# expect-upstream-status: 200` (the success status), and a stub
+  answering it with the sampled body, the signal filled (the error object
+  with the declared message and code, a flag at its failing value) and a
+  payload beside the signal nulled when the model would read it as a
+  partial answer. Its arguments are sampled apart from the success case's
+  (`id-200`), so the two stubs never match the same request; an operation
+  with nothing to vary gets a note instead. No unit entry: rover's runner
+  asserts that a 2xx answer is a success, so a unit entry for a failure the
+  source answers 200 fails whatever the connector does.
+  `scaffold . --op KEY --status failure` writes this case alone, for an
+  operation that already has its success case. It is a draft from the
+  shape: replace its body with a real failure recorded with `probe` (a bad
+  id, a missing scope) when you can.
+
+An unconfirmed model is ignored, with a note: it may name an ordinary field.
+Confirm it, then `scaffold . --op KEY --force`.
 
 ## Traps that have cost real sessions
 
@@ -674,7 +707,29 @@ Learned on the pagerduty pilot (rover 0.40.0); each cost a run to find.
   sub-selection into a null object is a problem too. Both surface as
   `UNMATCHED GraphQL::Problem Occurred` and fail the case. Give unit
   payloads every selected key, with a real object wherever the selection
-  descends. At runtime the router just yields null.
+  descends. At runtime the router just yields null. The one exception is a
+  confirmed `error-object` failure model's object, which a real success
+  does not carry while the selection still maps it: leave it out of a
+  success body and declare the problem, the way scaffold does:
+
+  ```yaml
+      expect:
+        problems:
+          - contains_message: "Property .error not found"
+            path: status.error
+  ```
+
+  `contains_message` and `path` (snake case) match a problem whose message
+  contains the text at exactly that path. An exact `message:` never
+  matches, because rover compares it with the whole problem, which also
+  carries `count` and `location`. A declared problem the connector does not
+  raise fails the case (`Expected GraphQL::Problem NOT FOUND`), and evidence
+  records the operation's unit verdict as `fail`. Lint's
+  `unit-expected-problem` refuses every other declaration.
+- **A 2xx answer must map as a success.** The runner fails a case whose
+  connector reads the answer as a failure unless the case sets `status:` to
+  400 or more, so a failure the source answers 200 cannot be a unit entry:
+  the e2e case proves it.
 - **`connectorResponse` omits keys the payload lacked** — it does not
   null-fill from the type. Write the expectation from the payload.
 - **A `:` in a query value cannot be asserted**: rover encodes it as `%3A`
@@ -817,15 +872,16 @@ Two more read the schema against the spec rather than the tests:
 | `field-casing` | no snake_case field on any `type`, `interface` or `input`, and no root field whose name after the prefix is snake_case, unless a doc comment on the field says why the wire name is kept | GraphQL fields are camelCase; a type's rename belongs in the selection (`fooBar: foo_bar`), a root field's in `selection.yaml`'s `graphql.name`, and a silent exception is indistinguishable from an oversight |
 | `wire-enum-drift` | an enum-typed argument declares no value the spec does not list for the parameter or body key its slot feeds; an enum-typed selected leaf declares every value the spec lists for that property — unless the slot's own expression maps it with `->match` | the router sends an argument's enum value and hands a payload's back as spelled; `RED` for a wire `red` fails at runtime, and a payload `pending` the enum lacks fails coercion; an enum value the API never returns is harmless |
 | `unknown-tag` (warning) | every `@tag(name: …)` is in the target's tag vocabulary (`Target.tag_vocabulary`; no vocabulary, no rule) | no tag-based policy reads a name outside it, so the field looks tagged and is not |
-| `error-path-unresolved` | every body path in a connector `errors` block (`$.x`, `$->first.x` for a body that is an array, or a bare `x` at an operand of `$(…)`) — the message and the extensions, each side of a `??` chain separately, and each `->first`/`->last` step into an array item — must resolve in at least one error body shape the inventory documents (`errors[].shape_ref` in `.factory/inventory.json`) for the operations the block covers: every operation on the source, for an `@source` block; the one operation, for a per-`@connect` block | a path guessed from another API's convention (`.detail` is FastAPI's, not this API's) silently reads nothing off a documented `{message}` or `{error: {message}}` body and the caller gets `null`; silent when no error shape is documented at all, and a free-form body counts as resolving |
+| `error-path-unresolved` | every body path in a connector `errors` block (`$.x`, `$->first.x` for a body that is an array, or a bare `x` at an operand of `$(…)`) — the message and the extensions, each side of a `??` chain separately, and each `->first`/`->last` step into an array item — must resolve in at least one error body shape the inventory documents (`errors[].shape_ref` in `.factory/inventory.json`, and, for an operation whose failure model reads the body, its success response, each branch of a `oneOf`/`anyOf` on its own) for the operations the block covers: every operation on the source, for an `@source` block; the one operation, for a per-`@connect` block | a path guessed from another API's convention (`.detail` is FastAPI's, not this API's) silently reads nothing off a documented `{message}` or `{error: {message}}` body and the caller gets `null`; silent when no error shape is documented at all, and a free-form body counts as resolving |
 | `success-path-unresolved` (warning) | every `$.` path an `isSuccess` expression reads, unless a `??` follows it, resolves in the documented success body of each operation it decides: every operation on the source without its own, for an `@source` expression; the one operation, for a `@connect`'s. A `oneOf`/`anyOf` 200 body is judged on the success branch the inventory resolved, and otherwise reported when one branch carries the path and another does not | a path the body lacks reads null, so the expression is false and every success becomes a connector error. The e2e snapshot shows only nulls, and a spec-built stub carries the same body. a source-wide `$.success` did this to an operation whose success branch has no `success`; silent when no success body is documented, or the body cannot say what it carries |
 | `failure-model-undeclared` (warning; one finding) | the selection has a confirmed `defaults.failure`; the message names the body flag the source document pins, when it pins one | whether a failed call reaches the caller as an error or as nulls is decided by the model. Only 5 of 59 measured workspaces had decided it |
-| `failure-model-unapplied` (warning; one finding per governing expression) | under a confirmed model read from the body, the governing `isSuccess` (the root field's `@connect`, else its `@source`) reads the declared path; under `http-status`, the governing `isSuccess`, if any, reads only `$status` | a body failure nothing reads maps as a success full of nulls |
+| `failure-model-unapplied` (warning; one finding per governing expression) | under a confirmed model read from the body, the governing `isSuccess` (the root field's `@connect`, else its `@source`) reads the declared path, including inside a method's arguments or a list (`failure apply`'s `->match([…], […])`), but not inside a `{ … }` subselection; under `http-status`, the governing `isSuccess`, if any, reads only `$status` | a body failure nothing reads maps as a success full of nulls |
 | `failure-path-unguarded` (warning) | under a confirmed model whose signal a success does not carry (an `error-object`, or a `failing` value), every read of the path in the governing `isSuccess` falls back with `??` or `?!` once its `->method(…)` and `.prop` chain ends | a method does not run on a missing key and a missing result is a failure, so `$($.error->eq(null))` makes every success a connector error |
-| `failure-message-unmapped` (warning) | every declared `message` path, and the `code`, is read by the governing `errors` block, in any of the forms `error-path-unresolved` reads | the caller gets a generic error instead of the vendor's reason or its code |
+| `failure-message-unmapped` (warning) | every declared `message` path, and the `code`, is read by the governing `errors` block, in any of the forms `error-path-unresolved` reads or, in `extensions`, as a bare path (`code: errorInfo.code`); a path no documented body of the operation carries (its error bodies, and its success body under a body model) is not required | the caller gets a generic error instead of the vendor's reason or its code |
 | `failure-verdict-mismatch` (error; one finding per case) | for an e2e case with one stub of the operation's own and a snapshot: when the confirmed model reads the stub's answer as a failure (a non-2xx status, or a 2xx JSON body carrying the signal with no non-null payload beside it, unless the model says `partial: false`; the payload is the one rooted path the connector's selection reads), the snapshot has an error from the root field's connector (`extensions.connector.coordinate`); when it reads the answer as a success, the snapshot has none. A 2xx body that is not JSON under a body model is not judged | the snapshot is the router's own verdict on the expression, so an `isSuccess` that reads wrongly, hand-written or not, is caught however it reads, and `e2e.sh --generate` cannot record it as the expected answer |
 | `failure-model-spec-disagrees` (warning) | an operation whose source pins a body flag (its success body requires a boolean pinned to one literal, an error response the other) has that flag as its confirmed model | the selection or the pinned document is wrong; it reads literals, never property names |
 | `failure-signal-untested` (warning; one finding) | under a confirmed model read from the body, some e2e case stubs a 2xx answer that carries the failure | the expression is proven only by a snapshot showing the error |
+| `unit-expected-problem` (error) | every `expect.problems` entry in a unit suite carries `contains_message` and `path`, its path is the error object of the confirmed `error-object` model governing the entry's operation, and the entry's `apiResponseBody` leaves that object out | a declared problem is one the runner accepts, so any other declaration hides a mapping defect; one by exact `message` never matches, one with no `path` accepts the message anywhere, and one the body does not raise fails the case |
 | `wire-key-undocumented` (warning) | every query key a selected operation's connector sends (a `queryParams` key, or a pair in the URL template's query string) is a query parameter the inventory documents for that operation: as written, with a `[]` list suffix the source leaves off, or as a member (`filter_by.x`, `filter[x]`) of a documented object parameter. A pair in the operation's own path counts as documented | a stub `scaffold` drafts takes its query matchers from the connector, so it demands the same key and every offline layer passes. incidentio sent `after`/`before` where the spec has `entry_window_start`/`_end`. When the vendor does accept the key, correct the pinned document so the inventory records it (spec-intake.md § Pinned specs and patches) |
 | `auth-scheme-drift` (warning) | each credential header (its value carries `{{AUTH_EXPR}}`) is one an `api.auth[]` scheme documents, and when every scheme documented for that header records a prefix, the schema's prefix is one of them | the rendered header goes into every offline request and the stub demands it back, so only the vendor can refuse a wrong scheme; silent when the source documents no header-borne credential, or a scheme records no prefix |
 | `connector-path-undocumented` (warning) | the root field a selected operation names selects no path its documented success body lacks: the fact `reconcile` reports as fields drift, here where `evidence` records it, one finding per operation | a scaffolded stub carries every path the selection names, so the e2e case maps it while the vendor sends nothing there. Silent where the shapes were inferred from samples (`intake: discovered`), and on a body `reconcile` cannot walk either. Other root fields sharing the same request are `reconcile`'s to report |

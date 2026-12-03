@@ -284,6 +284,14 @@ fn a_message_read_through_an_array_root_or_a_bare_operand_is_mapped() {
             errors,
             ..Ws::default()
         });
+        // The error body carries both paths, so each must be read.
+        carry(dir.path(), &["message"]);
+        let file = dir.path().join(".factory/inventory.json");
+        let mut inv: Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        inv["shapes"]["Error"]["properties"]["errorInfo"] =
+            json!({"type": "object", "properties": {"message": {"type": "string"}}});
+        std::fs::write(&file, graphos_factory_core::json::pretty(&inv)).unwrap();
         rules(dir.path()).contains(&"failure-message-unmapped".to_string())
     };
     const ROOT_MESSAGE: &str = "  failure:\n    signal: body-flag\n    path: ok\n    success: true\n    message: message\n    confirmed: true\n";
@@ -781,6 +789,7 @@ fn each_declared_message_path_and_the_code_are_mapped() {
             failure,
             ..Ws::default()
         });
+        carry(dir.path(), &["detail", "error_code"]);
         findings(dir.path())
             .into_iter()
             .filter(|(r, _)| r == "failure-message-unmapped")
@@ -801,6 +810,109 @@ fn each_declared_message_path_and_the_code_are_mapped() {
     let found = unmapped(other);
     assert_eq!(found.len(), 1, "{:?}", found);
     assert!(found[0].contains("code `error_code`"), "{}", found[0]);
+}
+
+/// Give the documented error body these extra string properties.
+fn carry(dir: &Path, props: &[&str]) {
+    let file = dir.join(".factory/inventory.json");
+    let mut inv: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    for p in props {
+        inv["shapes"]["Error"]["properties"][*p] = json!({"type": "string"});
+    }
+    std::fs::write(&file, graphos_factory_core::json::pretty(&inv)).unwrap();
+}
+
+/// A message list serves every operation its model governs, and one
+/// operation's failure may carry only some of the paths: a path that no
+/// documented body of the operation carries (neither the error body nor,
+/// under a body model, the success body) need not be read. One a body
+/// carries still must.
+#[test]
+fn a_declared_path_no_body_of_the_operation_carries_need_not_be_mapped() {
+    let two = "  failure:\n    signal: body-flag\n    path: ok\n    success: true\n    message: [error, detail]\n    code: error_code\n    confirmed: true\n";
+    let dir = workspace(Ws {
+        failure: two,
+        ..Ws::default()
+    });
+    assert_eq!(findings(dir.path()), Vec::new());
+    carry(dir.path(), &["detail"]);
+    let found = rules(dir.path());
+    assert_eq!(found, vec!["failure-message-unmapped".to_string()]);
+}
+
+/// An `extensions` selection reads the body as `selection` does: a bare
+/// path after an alias, or a bare field, maps the code. One inside a
+/// string, a subselection or after a method arrow does not.
+#[test]
+fn a_code_read_as_a_bare_path_in_extensions_is_mapped() {
+    let unmapped = |errors: &'static str| {
+        let dir = workspace(Ws {
+            failure: "  failure:\n    signal: body-flag\n    path: ok\n    success: true\n    message: error\n    code: errorInfo.code\n    confirmed: true\n",
+            errors,
+            ..Ws::default()
+        });
+        let file = dir.path().join(".factory/inventory.json");
+        let mut inv: Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        inv["shapes"]["Error"]["properties"]["errorInfo"] =
+            json!({"type": "object", "properties": {"code": {"type": "string"}}});
+        inv["shapes"]["Error"]["properties"]["code"] = json!({"type": "string"});
+        std::fs::write(&file, graphos_factory_core::json::pretty(&inv)).unwrap();
+        rules(dir.path()).contains(&"failure-message-unmapped".to_string())
+    };
+    assert!(!unmapped(
+        "errors: { message: \"$($.error)\" extensions: \"\"\"\n    vendor: errorInfo.code\n    requestId: errorInfo.requestId\n    \"\"\" }"
+    ));
+    assert!(!unmapped(
+        "errors: { message: \"$($.error)\" extensions: \"vendor: $(errorInfo.code ?? 'none')\" }"
+    ));
+    assert!(unmapped(
+        "errors: { message: \"$($.error)\" extensions: \"vendor: $('errorInfo.code')\" }"
+    ));
+    assert!(unmapped(
+        "errors: { message: \"$($.error)\" extensions: \"info: { errorInfo.code }\" }"
+    ));
+    assert!(unmapped(
+        "errors: { message: \"$($.error)\" extensions: \"vendor: $.detail->errorInfo.code\" }"
+    ));
+}
+
+/// `failure apply`'s isSuccess for a partial answer applies the signal
+/// inside `->match([…], […])`: a list and a method's arguments do not
+/// rebind `$`, so the model is read and applied.
+#[test]
+fn the_generators_partial_is_success_applies_the_model() {
+    for (failure, model) in [
+        (
+            BODY_FLAG,
+            json!({"signal": "body-flag", "path": "ok", "success": true, "message": "error"}),
+        ),
+        (
+            "  failure:\n    signal: error-object\n    path: error\n    message: error\n    confirmed: true\n",
+            json!({"signal": "error-object", "path": "error", "message": "error"}),
+        ),
+    ] {
+        let model = graphos_factory_core::failure_model::Model::from_value(&model).unwrap();
+        let expr = model
+            .is_success(false, Some(&["widgets".to_string()]))
+            .unwrap();
+        assert!(expr.contains("->match(["), "{}", expr);
+        let is_success: &'static str =
+            Box::leak(format!("isSuccess: \"{}\"", expr).into_boxed_str());
+        let dir = workspace(Ws {
+            failure,
+            is_success,
+            ..Ws::default()
+        });
+        let found = rules(dir.path());
+        assert!(
+            !found.iter().any(|r| r == "failure-model-unapplied"
+                || r == "failure-path-unguarded"),
+            "{}: {:?}",
+            expr,
+            found
+        );
+    }
 }
 
 /// The connector selects `$.widgets { id }`, so a failure signal beside a
