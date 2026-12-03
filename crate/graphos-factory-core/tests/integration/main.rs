@@ -30,6 +30,7 @@ mod entity;
 mod envelope;
 mod evidence;
 mod expansion;
+mod failure_model;
 mod findings;
 mod fixtures;
 mod flags;

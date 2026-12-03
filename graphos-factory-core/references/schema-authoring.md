@@ -678,6 +678,127 @@ you write a test that asserts an error mapping, `tests/router.yaml` needs
 `include_subgraph_errors: { all: true }` or the snapshot shows only
 `Subgraph errors redacted` and the assertion proves nothing.
 
+**Decide how the source reports a failed call before you map errors.** A
+connector treats every 2xx answer as a success unless `isSuccess` says
+otherwise. A vendor that answers 200 with `{"ok": false, "error": …}` then
+reaches the caller as a success full of nulls with no error at all, which
+is how a chat API's "conversation not found" looked to the agents who
+called it. How a source reports failure is a judgement, recorded in
+`selection.yaml` as `defaults.failure` (an operation that differs gets its
+own `failure:`). Its fields:
+- `signal`: `http-status`, `body-flag`, `body-code` or `error-object`.
+- `path`: where the signal is, properties joined by `.` (`ok`, `status.state`).
+- `success` or `failing` (body-flag and body-code, one of them): the value,
+  or a list of values, a success carries, or a failure carries. Use
+  `failing` when the other values are not all successes, such as a job still
+  `RUNNING`, or for a flag only a failure carries.
+- `message`: where the vendor's reason is. Give a list, tried in order, when
+  different statuses carry different bodies. Write the list one path per
+  line (`- errors[].message`): a bare `[]` cannot sit inside `[…]`.
+- `code`: where the vendor's machine-readable error code is.
+- `partial: false` (rare): see partial answers below.
+- `confirmed`.
+
+`message` and `code` mark an array's first item with `[]`:
+`errors[].message`, or `[].message` for a body that is an array.
+
+**Never write `isSuccess` or `errors` by hand when a model describes the
+source.** `graphos-factory-core failure apply . --dry-run` prints what a
+confirmed model asks for. It covers the `@source`, and the `@connect` of
+each operation whose own model differs. Paste it. A hand-written expression
+is where this goes wrong: a method does not run on a key the body lacks,
+and its missing result is a failure. So `$($.error->eq(null))` turns every
+success of an error-object source into an error.
+
+Every printed `isSuccess` has the same shape. The body can only make a call
+fail, and a body without the signal decides by the status. Every read of
+the body falls back with `??`:
+
+| `signal` | The source fails with | Model | `failure apply` prints |
+|---|---|---|---|
+| `http-status` | a non-2xx status | | nothing; under a `@source` that reads the body, `isSuccess: "$($status->gte(200)->and($status->lt(300)))"` |
+| `body-flag` | a flag (`ok: false`) | `path: ok`, `success: true` | `isSuccess: "$($.ok->eq(true)->and($status->gte(200)->and($status->lt(300))) ?? $status->gte(200)->and($status->lt(300)))"` |
+| `body-flag` | a flag only a failure carries (`error: true`) | `path: error`, `failing: true` | `isSuccess: "$($.error->eq(true)->not->and($status->gte(200)->and($status->lt(300))) ?? $status->gte(200)->and($status->lt(300)))"` |
+| `body-code` | a code other than the success code (`code: 1003`) | `path: code`, `success: [0]` | `isSuccess: "$($.code->eq(0)->and($status->gte(200)->and($status->lt(300))) ?? $status->gte(200)->and($status->lt(300)))"` |
+| `body-code` | a state among the failing ones | `path: status.state`, `failing: [FAILED, CANCELED]` | `isSuccess: "$($.status.state->in(['FAILED', 'CANCELED'])->not->and($status->gte(200)->and($status->lt(300))) ?? $status->gte(200)->and($status->lt(300)))"` |
+| `error-object` | an object, list or string at `path`, absent, null or empty on success | `path: error` | `isSuccess: "$($.error ?? [])->size->eq(0)->and($status->gte(200)->and($status->lt(300)))"` |
+
+A `@connect` cannot unset its `@source`'s `isSuccess`. That is why an
+operation whose own model is `http-status`, under a `@source` that reads the
+body, gets the status-only form on its `@connect`.
+
+**A partial answer stays data.** A failure signal beside the data the
+caller asked for is a partial answer, and the caller gets the data. One
+example is a GraphQL body with `errors` beside a filled `data.order`.
+Another is a draw that returns `success: false` with the cards it could
+draw. The payload is where the operation's connector selection is rooted:
+`data.order` for `$.data.order { … }`. `failure apply` gives every
+operation whose selection has one rooted path its own `@connect`
+`isSuccess`:
+
+`$($.data.order ?? 0)->match([0, <the form above>], [@, <2xx>])`
+
+A null or missing payload applies the signal. A non-2xx status still fails
+the call. The signal alone decides in two cases:
+- an operation whose selection reads fields from the body itself, which
+  has no payload apart from the body;
+- one whose payload is the signal, or holds it: a `Boolean` field selected
+  as `$.ok`. Set
+`partial: false` on an operation whose failure body echoes what was sent
+rather than what happened. Example: a declined order returned with the
+rejected order in it. Without it, that failure reads as a success.
+
+The `errors` block it prints maps `message` from each declared path in
+order, ending in `'<API> request failed'`, because several statuses on every
+API answer with no body. `extensions` carries `httpStatus`, and
+`vendorCode` when a `code` is declared. It sits beside the router's own
+`code` (`CONNECTOR_FETCH`), never over it.
+
+When the source needs more than a model can say, write the expression by
+hand, and prove it with a case for each way it can go.
+
+`graphos-factory-core selection draft` proposes the model:
+`body-flag` when the source document itself pins a boolean to opposite
+literals in the success and error responses, else `http-status` with a note
+that the document states no body signal. Most do not: read the vendor's
+error documentation and confirm the model with the user before you rely on
+the draft. `failure apply` refuses a model that is not confirmed. It also
+refuses a `message` or `code` that crosses an array the source documents
+without `[]`, which would map a list where a string belongs.
+
+Lint compares a confirmed model with the connectors:
+- `failure-model-undeclared`: none is confirmed.
+- `failure-model-unapplied`: the governing `isSuccess` does not read the
+  model, or an `http-status` model sits under an `isSuccess` that reads the
+  body.
+- `failure-path-unguarded`: an error object, or a failing value, is read
+  with no `??` after the read.
+- `failure-message-unmapped`: the `errors` block does not read a declared
+  `message` or `code`.
+- `failure-model-spec-disagrees`: the source pins a different flag.
+- `failure-verdict-mismatch` (an error): a snapshot shows the router failing
+  an answer the model reads as a success, or passing one it reads as a
+  failure.
+
+The last rule judges what the router did, not how the expression reads.
+So a hand-written `isSuccess` is held to the model too. Never regenerate a
+snapshot to make it pass.
+
+A success the connector cannot read fails the same way. An endpoint that
+answers NDJSON, CSV or another format unless the request asks for JSON maps
+to null with no error. The inventory keeps one content type per answer, so it
+does not show the alternatives: read the vendor's documentation for a format
+or `Accept` option and send the one that selects JSON. A recorded real
+response shows the problem where the source document does not.
+
+A failure inside a successful answer (some items of a batch failed, the
+rest succeeded) is not a failure model. Failing the call would discard what
+did succeed. Keep the per-item error as a field and say in its doc comment
+how to read it. A declared error alongside data (the `->withError` mapping
+method, router 2.19) reaches a caller only when the router running the
+connector answers the caller itself. Behind another router it is dropped, so
+do not rely on it until the deployment carries it through.
+
 **Take the message path from the inventory, never guess it.** Read the
 selected operations' `errors[]` in `.factory/inventory.json`; each entry
 names a `status` and either a `shape_ref` or `null`. Follow every non-null
@@ -1027,7 +1148,7 @@ URL, `queryParams` or `headers`, or a recorded decision.
 | Class | Meaning |
 |---|---|
 | `mapped` | a schema field reads or writes it, including as a later operand of a `??`/`?!` chain in the selection (`title: name ?? label`) |
-| `consumed` | no field, but a connector expression reads it (an error path, a `??` fallback in `isSuccess`/`errors`) — response side |
+| `consumed` | no field, but a connector expression reads it (an error path, a `??` fallback in `isSuccess`/`errors`) — response side. An `errors` block reads only a failed call's body, so under a confirmed `http-status` model its paths are the error response's and consume no success field of the same name; `isSuccess` reads every response |
 | `omitted-decided` | an `omits` entry on a **resolved** `decisions.json` record or a current `findings.json` finding covers it, with a reason; one on an open or superseded record does not count, and the row stays `unaccounted` with a note naming the decision |
 | `unaccounted` | nothing does — the schema silently drops it |
 | `unresolved` | the tool could not tell: an inventory shape it cannot resolve, a dropped spec construct, or a connector expression outside the grammars it parses (a request-side `->match`, a request-body expression) |

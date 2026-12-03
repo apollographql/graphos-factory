@@ -1,9 +1,9 @@
 //! selection — draft the judgements the inventory deliberately does not make.
 //!
-//!   selection draft [workspace] [--op KEY]… [--links | --envelopes] [--force] [--dry-run] [--json]
+//!   selection draft [workspace] [--op KEY]… [--links | --envelopes | --failure] [--force] [--dry-run] [--json]
 //!
 //! `inventory.json` records facts; `selection.yaml` records judgements
-//! (ADR 0018). Two judgements the tool can *propose* deterministically:
+//! (ADR 0018). Three judgements the tool can *propose* deterministically:
 //!
 //! - the response envelope — which root property the payload's useful
 //!   content sits under — written into each included operation's
@@ -12,7 +12,12 @@
 //!   match a canonical GET-by-id operation's path parameter
 //!   (`candidate_entity_link`) becomes an entry of the top-level `links:`
 //!   list, with the GraphQL field name the tool derives from the
-//!   operation's path.
+//!   operation's path;
+//! - the failure model (Phase 9e, ADR 0141) — how the source reports a
+//!   failed call — written as `defaults.failure`: the body flag the source
+//!   document pins when every included operation that pins one agrees, else
+//!   `http-status`, the connector default, with a comment saying the
+//!   document states no body signal.
 //!
 //! Every block and every entry lands `confirmed: false`. The agent agrees
 //! each one with the user (SKILL.md, `select`) and sets `confirmed: true` or
@@ -20,8 +25,9 @@
 //! so a draft can never govern a schema by default. `--force` redraws a
 //! response block, and a links entry only while it is still a draft: a
 //! confirmed link (or one with no `confirmed` key, the user's word) and a
-//! declined one (`include: false`) are never replaced. `--links` and
-//! `--envelopes` together are a usage error.
+//! declined one (`include: false`) are never replaced, nor is a confirmed
+//! failure model. `--links`, `--envelopes` and `--failure` each draft only
+//! their own kind; two of them together are a usage error.
 //!
 //! The file is edited in place, line by line: a `response:` block is
 //! spliced under the operation's key, a link entry is appended to the
@@ -40,7 +46,7 @@ use serde_json::Value;
 use std::path::Path;
 
 /// The usage text: `selection draft --help` prints it on stdout (ADR 0086).
-pub const USAGE: &str = "usage: selection draft [workspace] [--op KEY]… [--links | --envelopes] [--force] [--dry-run] [--json]";
+pub const USAGE: &str = "usage: selection draft [workspace] [--op KEY]… [--links | --envelopes | --failure] [--force] [--dry-run] [--json]";
 
 fn usage(msg: &str) -> i32 {
     eprintln!("selection: {}", msg);
@@ -352,19 +358,144 @@ fn proposed(c: &CandidateLink) -> crate::reconcile::Link {
     }
 }
 
-/// `2 response blocks and 1 links entry`, for the summary line.
-fn describe(envelopes: usize, links: usize) -> String {
+/// `2 response blocks, 1 links entry and the failure model`, for the
+/// summary line.
+fn describe(envelopes: usize, links: usize, failure: bool) -> String {
     let part =
         |n: usize, one: &str, many: &str| format!("{} {}", n, if n == 1 { one } else { many });
-    match (envelopes, links) {
-        (_, 0) => part(envelopes, "response block", "response blocks"),
-        (0, _) => part(links, "links entry", "links entries"),
-        _ => format!(
-            "{} and {}",
-            part(envelopes, "response block", "response blocks"),
-            part(links, "links entry", "links entries")
-        ),
+    let mut parts = Vec::new();
+    if envelopes > 0 {
+        parts.push(part(envelopes, "response block", "response blocks"));
     }
+    if links > 0 {
+        parts.push(part(links, "links entry", "links entries"));
+    }
+    if failure {
+        parts.push("the failure model".to_string());
+    }
+    match parts.len() {
+        0 => part(0, "response block", "response blocks"),
+        1 => parts.remove(0),
+        _ => {
+            let last = parts.pop().unwrap_or_default();
+            format!("{} and {}", parts.join(", "), last)
+        }
+    }
+}
+
+/// The drafted `defaults.failure`, for the report.
+struct FailurePlan {
+    model: String,
+    why: String,
+    action: &'static str,
+}
+
+impl FailurePlan {
+    fn value(&self) -> Value {
+        crate::json::object(vec![
+            ("model", Value::from(self.model.as_str())),
+            ("from", Value::from(self.why.as_str())),
+            ("action", Value::from(self.action)),
+            ("confirmed", Value::Bool(false)),
+        ])
+    }
+}
+
+/// Splice a drafted `failure:` block into `defaults:` (created before
+/// `operations:` when absent). A confirmed model is never replaced, nor a
+/// draft without `--force`; a `defaults:` written as a flow mapping cannot
+/// be spliced line by line and is left alone.
+fn splice_failure(
+    lines: &mut Vec<String>,
+    selection: &Value,
+    inventory: &Value,
+    force: bool,
+) -> Result<FailurePlan, &'static str> {
+    let existing = get(selection, "defaults").and_then(|d| get(d, "failure"));
+    if let Some(f) = existing {
+        if get(f, "confirmed") != Some(&Value::Bool(false)) {
+            return Err("already has a confirmed failure model");
+        }
+        if !force {
+            return Err("already has a failure model (--force replaces a draft)");
+        }
+    }
+    let evidence = crate::failure_model::spec_evidence(selection, inventory);
+    let (body, model, why): (Vec<String>, String, String) = match &evidence.flag {
+        Some((path, v)) => (
+            vec![
+                "signal: body-flag".to_string(),
+                format!("path: {}", path),
+                format!("success: {}", v),
+            ],
+            format!("body-flag {} = {}", path, v),
+            format!(
+                "the source pins {} to {} on success and {} in an error response for {} of the {} included operations",
+                path, v, !v, evidence.flagged, evidence.included
+            ),
+        ),
+        None => (
+            vec!["signal: http-status".to_string()],
+            "http-status".to_string(),
+            "the source document states no body signal; read the vendor's error documentation before confirming".to_string(),
+        ),
+    };
+    let top = |l: &str| indent_of(l) == 0 && !is_blank(l);
+    let defaults = lines
+        .iter()
+        .position(|l| top(l) && key_line(l).as_deref() == Some("defaults"));
+    let (child, insert_at, replace_end) = match defaults {
+        Some(d) => {
+            if lines[d].trim_end() != "defaults:" && key_line(&lines[d]).is_none() {
+                return Err("defaults: is not a block mapping in the file");
+            }
+            let end = (d + 1..lines.len())
+                .find(|&i| top(&lines[i]))
+                .unwrap_or(lines.len());
+            let child = (d + 1..end)
+                .find(|&i| !is_blank(&lines[i]))
+                .map(|i| indent_of(&lines[i]))
+                .unwrap_or(2);
+            match (d + 1..end).find(|&i| {
+                indent_of(&lines[i]) == child && key_line(&lines[i]).as_deref() == Some("failure")
+            }) {
+                Some(f) => {
+                    let block_end = (f + 1..end)
+                        .find(|&i| !is_blank(&lines[i]) && indent_of(&lines[i]) <= child)
+                        .unwrap_or(end);
+                    (child, f, Some(block_end))
+                }
+                None => (child, end, None),
+            }
+        }
+        None => {
+            let ops = lines
+                .iter()
+                .position(|l| top(l) && key_line(l).as_deref() == Some("operations"))
+                .ok_or("no operations: key in the file")?;
+            lines.insert(ops, "defaults:".to_string());
+            (2, ops + 1, None)
+        }
+    };
+    let pad = " ".repeat(child);
+    let inner = " ".repeat(child + 2);
+    let mut block = vec![format!(
+        "{}failure:   # drafted by `graphos-factory-core selection draft`: {}",
+        pad, why
+    )];
+    block.extend(body.iter().map(|b| format!("{}{}", inner, b)));
+    block.push(format!("{}confirmed: false", inner));
+    let action = match replace_end {
+        Some(end) => {
+            lines.splice(insert_at..end, block);
+            "replaced"
+        }
+        None => {
+            lines.splice(insert_at..insert_at, block);
+            "added"
+        }
+    };
+    Ok(FailurePlan { model, why, action })
 }
 
 fn scalar(envelope: Option<&str>) -> String {
@@ -425,7 +556,7 @@ fn links_value(plans: &[LinkPlan]) -> Value {
 /// 0097). `set` is [`super::selection_set::FLAGS`], `review`
 /// [`super::selection_review::FLAGS`].
 pub const DRAFT_FLAGS: Flags = Flags {
-    boolean: &["force", "dry-run", "json", "links", "envelopes"],
+    boolean: &["force", "dry-run", "json", "links", "envelopes", "failure"],
     valued: &["op"],
 };
 
@@ -443,16 +574,20 @@ pub fn main(argv: &[String]) -> i32 {
         None => return usage("expected a subcommand: draft, set or review"),
     }
     let args = Args::parse(&argv[1..], &DRAFT_FLAGS);
-    // Neither flag draws both; either one draws only its own kind; the two
-    // together contradict each other, so the call is refused before
-    // anything is read.
-    if args.has("links") && args.has("envelopes") {
+    // No kind flag draws every kind; one draws only its own; two contradict
+    // each other, so the call is refused before anything is read.
+    let kinds = ["links", "envelopes", "failure"]
+        .iter()
+        .filter(|k| args.has(k))
+        .count();
+    if kinds > 1 {
         return usage(
-            "--links and --envelopes exclude each other: give one, or neither to draft both",
+            "--links, --envelopes and --failure exclude each other: give one, or none to draft every kind",
         );
     }
-    let want_envelopes = args.has("envelopes") || !args.has("links");
-    let want_links = args.has("links") || !args.has("envelopes");
+    let want_envelopes = args.has("envelopes") || kinds == 0;
+    let want_links = args.has("links") || kinds == 0;
+    let want_failure = args.has("failure") || kinds == 0;
     let dir = Path::new(&args.dir()).to_path_buf();
     let text = match crate::factory_io::read_to_string(&dir, SELECTION_FILE) {
         Ok(t) => t,
@@ -768,9 +903,19 @@ pub fn main(argv: &[String]) -> i32 {
             splice_links(&mut lines, replacements, appended);
         }
     }
+
+    // ── The failure model (Phase 9e). One block for the workspace, spliced
+    // last: it re-reads the lines the other kinds have already changed.
+    let mut failure_plan: Option<FailurePlan> = None;
+    if want_failure && wanted.is_empty() {
+        match splice_failure(&mut lines, &selection, &inventory, force) {
+            Ok(plan) => failure_plan = Some(plan),
+            Err(why) => skipped.push(("defaults.failure".to_string(), why)),
+        }
+    }
     skipped.sort();
 
-    if plans.is_empty() && link_plans.is_empty() {
+    if plans.is_empty() && link_plans.is_empty() && failure_plan.is_none() {
         if args.has("json") {
             print!(
                 "{}",
@@ -779,11 +924,12 @@ pub fn main(argv: &[String]) -> i32 {
                     ("dry_run", Value::Bool(args.has("dry-run"))),
                     ("drafted", Value::Array(vec![])),
                     ("links", Value::Array(vec![])),
+                    ("failure", Value::Null),
                     ("skipped", skipped_value(&skipped)),
                 ]))
             );
         } else {
-            println!("selection draft: nothing to do — every included operation already has a response block and every candidate link already has a links entry or is skipped below (--force redraws a response block, and a links entry only while it is a draft)");
+            println!("selection draft: nothing to do — every included operation already has a response block, every candidate link already has a links entry, and the failure model is already drafted, or each is skipped below (--force redraws a response block, and a links entry or a failure model only while it is a draft)");
             for (k, why) in &skipped {
                 println!("  · {}   ({})", k, why);
             }
@@ -854,6 +1000,13 @@ pub fn main(argv: &[String]) -> i32 {
                 ("dry_run", Value::Bool(args.has("dry-run"))),
                 ("drafted", Value::Array(drafted)),
                 ("links", links_value(&link_plans)),
+                (
+                    "failure",
+                    failure_plan
+                        .as_ref()
+                        .map(FailurePlan::value)
+                        .unwrap_or(Value::Null),
+                ),
                 ("skipped", skipped_value(&skipped)),
             ]))
         );
@@ -862,7 +1015,7 @@ pub fn main(argv: &[String]) -> i32 {
 
     println!(
         "selection draft: {} {} in {}{}",
-        describe(plans.len(), link_plans.len()),
+        describe(plans.len(), link_plans.len(), failure_plan.is_some()),
         if args.has("dry-run") {
             "would be written"
         } else {
@@ -897,10 +1050,23 @@ pub fn main(argv: &[String]) -> i32 {
             l.operation
         );
     }
+    if let Some(f) = &failure_plan {
+        println!(
+            "  {} defaults.failure   {}   ({})",
+            if f.action == "added" { "+" } else { "~" },
+            f.model,
+            f.why
+        );
+    }
     for (k, why) in &skipped {
         println!("  · {}   ({})", k, why);
     }
     println!();
+    if failure_plan.is_some() {
+        println!(
+            "The failure model is `confirmed: false` too: how the source reports a failed call is a judgement. Read the vendor's error documentation (a 2xx answer can still be a failure), confirm it with the user, then write the isSuccess and errors.message it calls for (schema-authoring.md § Errors)."
+        );
+    }
     println!(
         "Every block and every links entry is `confirmed: false`: the envelope and the relationship are judgements, and this is only the tool's proposal from the inventory's facts. Confirm each one with the user, then set `confirmed: true` (or drop it). An unconfirmed link is a reconcile note and a lint warning, never drift; the field is applied only once confirmed (connectors-language.md § Relationship fields)."
     );

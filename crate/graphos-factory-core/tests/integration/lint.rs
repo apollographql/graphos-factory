@@ -36,7 +36,7 @@ const TEMPLATE: &str = "variables:\n  - name: BASE_URL\n    description: \"Base 
 
 const WORKSPACE: &str = "contract_version: 1\nservice: widget_co\ndirectory: widget-co\ntype_prefix: Widget_Co\nfield_prefix: widget_co\nskill:\n  name: example\n  version: 0.1.0\nsource_kind: rest\nconnect_spec: v0.3\nfederation_version: \"2.12.0\"\nintake: spec\ncreated_at: 2026-09-08T00:00:00Z\ncontext_mode: generic\n";
 
-const SELECTION: &str = "contract_version: 1\ndefaults:\n  fields: all\n  max_depth: 6\n  opaque_json_policy: forbid\noperations:\n  \"get:/widgets\":\n    include: true\n    response:\n      envelope: null\n    graphql:\n      root: query\n      name: listWidgets\n";
+const SELECTION: &str = "contract_version: 1\ndefaults:\n  fields: all\n  max_depth: 6\n  opaque_json_policy: forbid\n  failure:\n    signal: http-status\n    confirmed: true\noperations:\n  \"get:/widgets\":\n    include: true\n    response:\n      envelope: null\n    graphql:\n      root: query\n      name: listWidgets\n";
 
 fn inventory() -> Value {
     json!({

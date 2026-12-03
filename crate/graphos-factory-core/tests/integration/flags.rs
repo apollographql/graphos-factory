@@ -154,9 +154,9 @@ fn every_command_and_verb_refuses_an_unknown_flag_and_touches_nothing() {
             }
         }
     }
-    // The core's 27 commands (9 with verbs) and 28 verbs: 46 invocations
-    // that take flags, 8 spellings each; 9 bare verb-commands, 4 each.
-    assert_eq!(count, 46 * 8 + 9 * 4);
+    // The core's 28 commands (10 with verbs) and 29 verbs: 47 invocations
+    // that take flags, 8 spellings each; 10 bare verb-commands, 4 each.
+    assert_eq!(count, 47 * 8 + 10 * 4);
 }
 
 /// The case that found it: the flags quoted into one argument. `lock`

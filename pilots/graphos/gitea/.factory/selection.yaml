@@ -3,6 +3,9 @@ defaults:
   fields: all
   max_depth: 4
   opaque_json_policy: forbid
+  failure:                    # the API answers a failed call with a non-2xx status and a JSON error body
+    signal: http-status
+    confirmed: true
 operations:
   # ── Selected: eight operations across four resources (D-0001) ─────────────
   "get:/version":

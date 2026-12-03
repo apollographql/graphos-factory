@@ -719,3 +719,23 @@ is a patch to the pinned document (`codify --source`). Nothing goes into
 `inventory.json` but `inventory build .`. `lint`'s
 `inventory-not-rebuildable` names an inventory its inputs do not
 reproduce, and `inventory supplement` moves the hand-merged operations out.
+
+## A 200 can be a failure
+
+**Seen on:** a messaging API, a hand-written schema served to agents in 2026-09, found 2026-10-22.
+
+The API answers almost every failure with HTTP 200 and `{"ok": false,
+"error": "missing_scope"}`. The schema had no `isSuccess`, so every failure
+mapped as a success: `null` fields and no `errors`. Agents reported "returns
+null with no error" for opening a conversation, reading a canvas and a
+revoked token alike. The source document stated the flag exactly (the 200
+response pins `ok` to `true`, the default error pins it to `false`), but
+nothing compared it with the connector. Across 59 workspaces measured, only
+that one source document pinned its failure signal, and only 5 workspaces
+had an `isSuccess`.
+
+**Rule:** decide the failure model at `select` from the vendor's error
+documentation and record it as `defaults.failure` (schema-authoring.md §
+Errors). Write the `isSuccess` and `errors.message` it calls for, and prove it
+with a case whose stub answers 200 with a real recorded failure. A
+`selection draft` proposal is a starting point, not the answer.

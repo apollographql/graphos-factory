@@ -55,6 +55,7 @@ pub const USAGE: &str = "usage: graphos-factory-core <command> [args]
              set [workspace] --op KEY… --include true|false [--dry-run] [--json]   toggle an operation's include flag in place
              review [workspace] [--candidate FILE --expect-input TOKEN] [--expect-review TOKEN]   read-only JSON selection review
   links      apply [workspace] --dry-run [--link \"<shape> > <path>\"] [--json]   print the field-level @connect for each confirmed links: entry; never writes the schema
+  failure    apply [workspace] --dry-run [--json]      print the isSuccess and errors each confirmed failure model asks for (the @source's, and an operation's own); never writes the schema
   batch      find [workspace] [--json] [--all-types] [--check]   per keyed type, the operations that return an array of it and whether they take a list of its key; --check fails when a batchable keyed type has no type-level $batch connector; exit 2 when the schema does not parse
   validate   [workspace] [--json]                      conformance of bodies against the oracle
   probe      [workspace] --key K --url URL …           one recorded, scrubbed live request
@@ -137,6 +138,7 @@ pub const VERBS: &[(&str, &[&str])] = &[
     ("spans", &["obligations", "json-accounting"]),
     ("selection", &["draft", "set", "review"]),
     ("links", &["apply"]),
+    ("failure", &["apply"]),
     ("batch", &["find"]),
 ];
 
@@ -188,6 +190,7 @@ pub fn usage(command: &str, argv: &[String]) -> Option<String> {
         ("selection", Some("draft")) => Some(cmd::selection::USAGE.to_string()),
         ("selection", Some("set")) => Some(cmd::selection_set::USAGE.to_string()),
         ("links", _) => Some(cmd::links::USAGE.to_string()),
+        ("failure", _) => Some(cmd::failure::USAGE.to_string()),
         _ => crate::target::command(command)
             .and_then(|(_, c)| c.usage)
             .map(str::to_string),

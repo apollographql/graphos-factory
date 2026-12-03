@@ -745,7 +745,7 @@ fn links_and_envelopes_flags_isolate_the_two_drafts() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains(
-            "usage: selection draft [workspace] [--op KEY]… [--links | --envelopes] [--force] [--dry-run] [--json]"
+            "usage: selection draft [workspace] [--op KEY]… [--links | --envelopes | --failure] [--force] [--dry-run] [--json]"
         ),
         "{}",
         stderr

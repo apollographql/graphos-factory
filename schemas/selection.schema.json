@@ -28,6 +28,10 @@
         "oauth_scope_lists": {
           "enum": ["all_of", "any_of"],
           "description": "How an operation's OAuth scope list in the source reads: all_of (OpenAPI's meaning, every scope required; the default) or any_of (the vendor lists alternatives as one list, any one suffices). A judgement for the whole workspace, read when the granted scopes are checked against the selected operations."
+        },
+        "failure": {
+          "$ref": "#/$defs/failure",
+          "description": "How the source tells a caller that a whole call failed. A judgement for the whole workspace; an operation's own `failure:` overrides it. Drafted `confirmed: false` by `graphos-factory-core selection draft`; lint compares a confirmed one with the connectors' isSuccess and errors."
         }
       }
     },
@@ -153,8 +157,76 @@
             "next_cursor": { "type": ["string", "null"] }
           }
         },
-        "tags": { "type": "array", "items": { "type": "string" }, "description": "@tag values on the root field." }
+        "tags": { "type": "array", "items": { "type": "string" }, "description": "@tag values on the root field." },
+        "failure": {
+          "$ref": "#/$defs/failure",
+          "description": "This operation's own failure model, when it reports failure differently from the rest of the source (`defaults.failure`)."
+        }
       }
+    },
+    "failure": {
+      "type": "object",
+      "required": ["signal"],
+      "additionalProperties": false,
+      "description": "How a whole-call failure arrives. http-status: a non-2xx status, the connector default (no isSuccess). body-flag: a boolean at `path` that holds `success` on success, or `failing` on failure (a flag only a failure carries). body-code: a value at `path` that equals `success` (one value or a list) on success and anything else on failure, or, for a source whose other values are not all successes (a job still `RUNNING`), one of `failing` on failure and anything else otherwise. error-object: an object, array or string at `path` that is present, not null and not empty only on failure (`errors: []` on a success has not failed). The body can only make a call fail: a body without the signal decides by the status, and `graphos-factory-core failure apply --dry-run` prints the isSuccess and errors that implement a confirmed model. A failure inside a successful answer (some items of a batch) is not a signal: it stays in the data.",
+      "allOf": [
+        {
+          "if": { "properties": { "signal": { "enum": ["body-flag", "body-code"] } } },
+          "then": {
+            "required": ["path"],
+            "oneOf": [
+              { "required": ["success"], "not": { "required": ["failing"] } },
+              { "required": ["failing"], "not": { "required": ["success"] } }
+            ]
+          }
+        },
+        {
+          "if": { "properties": { "signal": { "enum": ["http-status", "error-object"] } } },
+          "then": { "not": { "anyOf": [{ "required": ["success"] }, { "required": ["failing"] }] } }
+        },
+        {
+          "if": { "properties": { "signal": { "const": "error-object" } } },
+          "then": { "required": ["path"] }
+        }
+      ],
+      "properties": {
+        "signal": { "enum": ["http-status", "body-flag", "body-code", "error-object"] },
+        "path": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$",
+          "description": "Where the signal is, dotted from the body root: `ok`, `status.code`, `error`."
+        },
+        "success": {
+          "description": "The value the signal holds on success: a boolean for body-flag, a value or a list of values for body-code."
+        },
+        "failing": {
+          "description": "body-flag / body-code, instead of `success`: the value (or a list of values) the signal holds on failure; any other value, or none, decides by the status."
+        },
+        "message": {
+          "description": "Where the vendor's failure message is, from the body root: one path, or a list tried in order when different statuses carry different bodies. `[]` marks an array's first item: `errors[].message`, `[].message` for a body that is an array. The connector's errors.message reads it.",
+          "oneOf": [
+            { "$ref": "#/$defs/body_path" },
+            { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/body_path" } }
+          ]
+        },
+        "partial": {
+          "type": "boolean",
+          "description": "Whether a failure signal beside a non-null payload is a partial answer that stays data (default true). The payload is the one rooted path the operation's connector selects (`$.data.order { … }`). false for a write whose failure body echoes what was sent rather than what happened."
+        },
+        "code": {
+          "$ref": "#/$defs/body_path",
+          "description": "Where the vendor's machine-readable error code is (`error.code`, `errors[].extensions.code`); the connector's errors.extensions carries it as `vendorCode`, beside the router's own `code`, for a caller to act on without parsing the message."
+        },
+        "confirmed": {
+          "type": "boolean",
+          "description": "false on a draft. Lint compares only a confirmed model with the connectors."
+        }
+      }
+    },
+    "body_path": {
+      "type": "string",
+      "pattern": "^(\\[\\]|[A-Za-z_][A-Za-z0-9_]*)(\\[\\]|\\.[A-Za-z_][A-Za-z0-9_]*)*$",
+      "description": "A path into a response body: properties joined by `.`, `[]` for an array's first item."
     },
     "response": {
       "type": "object",

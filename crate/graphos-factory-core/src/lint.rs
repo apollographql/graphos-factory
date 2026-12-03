@@ -14,7 +14,7 @@ use crate::graphql::{
 use crate::json::{get, get_arr, get_obj, get_str, truthy, Object};
 use regex::Regex;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -3232,9 +3232,12 @@ fn stub_status(mapping: &Value) -> Option<String> {
 /// Read from `urlPath`, `url` (its query dropped), `urlPathTemplate` (names
 /// ignored) and `urlPathPattern` (matched against the template with each
 /// parameter filled by a sample segment); any other form, or a pattern that
-/// does not compile, matches nothing.
+/// does not compile, matches nothing. A key the inventory keys by a query
+/// pair (`post:/?operation=user`) compares its path without the query, and
+/// the stub must also demand each pair: `queryParameters.<name>` equal to
+/// the value, or the pair in `url`'s query.
 fn stub_request_is_operations_own(mapping: &Value, operation_key: &str) -> bool {
-    let Some((method, template)) = operation_key.split_once(':') else {
+    let Some((method, keyed)) = operation_key.split_once(':') else {
         return false;
     };
     let Some(request) = get(mapping, "request") else {
@@ -3244,6 +3247,25 @@ fn stub_request_is_operations_own(mapping: &Value, operation_key: &str) -> bool 
         if !m.eq_ignore_ascii_case("ANY") && !m.eq_ignore_ascii_case(method) {
             return false;
         }
+    }
+    let (template, pairs) = match keyed.split_once('?') {
+        Some((path, query)) => (path, query),
+        None => (keyed, ""),
+    };
+    let url_query = get_str(request, "url")
+        .and_then(|u| u.split_once('?'))
+        .map(|(_, q)| q)
+        .unwrap_or("");
+    let demands = |name: &str, value: &str| -> bool {
+        get(request, "queryParameters")
+            .and_then(|q| get(q, name))
+            .and_then(|m| get_str(m, "equalTo"))
+            == Some(value)
+            || url::form_urlencoded::parse(url_query.as_bytes())
+                .any(|(k, v)| k == name && v == value)
+    };
+    if !url::form_urlencoded::parse(pairs.as_bytes()).all(|(k, v)| demands(&k, &v)) {
+        return false;
     }
     let segments = |path: &str| -> Vec<String> {
         path.trim_start_matches('/')
@@ -3371,6 +3393,7 @@ fn lint_tags(
 /// the shallow lints that shared its case and mapping scaffolding (ADR 0079).
 fn lint_failure_cases(
     dir: &Path,
+    sdl: &str,
     workspace: &Value,
     selection: Option<&Value>,
     inventory: Option<&Value>,
@@ -3426,6 +3449,8 @@ fn lint_failure_cases(
     }
     let mappings = read_mappings(dir);
     let serves = mapping_serves;
+    let mut in_body_models = 0usize;
+    let mut in_band_tested = false;
     for (key, entry) in get_obj(selection, "operations").into_iter().flatten() {
         if !truthy(get(entry, "include")) {
             continue;
@@ -3435,36 +3460,158 @@ fn lint_failure_cases(
             None => continue,
         };
         let field = format!("{}_{}", prefix, name);
+        // The operation's confirmed failure model, when it is read from the
+        // body (Phase 9e): a 2xx stub whose body carries the failure is then
+        // a failure case.
+        let in_body = crate::failure_model::effective(selection, key)
+            .filter(|m| m.confirmed && m.signal.in_body());
+        if in_body.is_some() {
+            in_body_models += 1;
+        }
+        let callers: Vec<&String> = cases
+            .iter()
+            .filter(|(_, text)| case_calls(text, &field))
+            .map(|(n, _)| n)
+            .collect();
+        let own_stubs: Vec<&Value> = callers
+            .iter()
+            .flat_map(|case| {
+                mappings
+                    .iter()
+                    .filter(|(mn, m)| serves(mn, m, case))
+                    .filter(|(_, m)| stub_request_is_operations_own(m, key))
+                    .map(|(_, m)| m)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let in_band_failure = in_body
+            .as_ref()
+            .is_some_and(|model| own_stubs.iter().any(|m| stub_fails_in_band(m, model)));
+        if in_band_failure {
+            in_band_tested = true;
+        }
+
+        // failure-verdict-mismatch (ADR 0141): the snapshot is what the
+        // router did with the stub's answer, so it is the expression's
+        // verdict, not a reading of it. A case with one stub of the
+        // operation's own, a JSON body (or a non-2xx status) and a snapshot
+        // is judged: the failure model says whether that answer failed, and
+        // the snapshot says whether the router failed the field.
+        if let Some(model) = crate::failure_model::effective(selection, key).filter(|m| m.confirmed)
+        {
+            let root = match get(entry, "graphql").and_then(|g| get_str(g, "root")) {
+                Some("mutation") => "Mutation",
+                _ => "Query",
+            };
+            let coordinate = format!("{}.{}[", root, field);
+            // A failure signal beside a non-null payload is a partial
+            // answer: the payload's path comes from the connector.
+            let payload = root_field_text(sdl, root, &field)
+                .and_then(|t| connect_selection(&t))
+                .and_then(|s| crate::failure_model::payload_path(&s));
+            let mut wrong: Vec<(String, bool, String)> = Vec::new();
+            for case in &callers {
+                let own: Vec<&Value> = mappings
+                    .iter()
+                    .filter(|(mn, m)| serves(mn, m, case))
+                    .filter(|(_, m)| stub_request_is_operations_own(m, key))
+                    .map(|(_, m)| m)
+                    .collect();
+                let [stub] = own.as_slice() else {
+                    continue;
+                };
+                let status = stub_status(stub).unwrap_or_else(|| "200".to_string());
+                let should_fail = if !status.starts_with('2') {
+                    true
+                } else {
+                    let response = get(stub, "response");
+                    let body = response
+                        .and_then(|r| get(r, "jsonBody"))
+                        .cloned()
+                        .or_else(|| {
+                            response
+                                .and_then(|r| get_str(r, "body"))
+                                .and_then(|b| crate::json::parse(b).ok())
+                        });
+                    match (body, model.signal.in_body()) {
+                        (_, false) => false,
+                        (Some(b), true) => {
+                            model.answer_fails(&b, payload.as_deref()).unwrap_or(false)
+                        }
+                        (None, true) => continue,
+                    }
+                };
+                let snapshot = case_dir.join(format!("{}.expected.json", case));
+                let Ok(text) = std::fs::read_to_string(&snapshot) else {
+                    continue;
+                };
+                let Ok(answer) = crate::json::parse(&text) else {
+                    continue;
+                };
+                // The field's response key: an alias the case gives it, else
+                // its name. A redacted error (no `include_subgraph_errors`)
+                // carries no coordinate, only the path.
+                let case_text = cases
+                    .iter()
+                    .find(|(n, _)| n == *case)
+                    .map(|(_, t)| crate::graphql::blank(t))
+                    .unwrap_or_default();
+                let alias = Regex::new(&format!(r"(\w+)\s*:\s*{}\b", regex::escape(&field)))
+                    .unwrap()
+                    .captures(&case_text)
+                    .map(|m| m[1].to_string());
+                let response_key = alias.unwrap_or_else(|| field.clone());
+                let failed = get_arr(&answer, "errors").into_iter().flatten().any(|e| {
+                    let connector = get(e, "extensions").and_then(|x| get(x, "connector"));
+                    match connector.and_then(|c| get_str(c, "coordinate")) {
+                        Some(c) => c.contains(&coordinate),
+                        None => get_arr(e, "path").is_some_and(|p| {
+                            p.len() == 1 && p[0].as_str() == Some(response_key.as_str())
+                        }),
+                    }
+                });
+                if failed != should_fail {
+                    wrong.push(((*case).clone(), should_fail, status));
+                }
+            }
+            for (case, should_fail, status) in wrong {
+                let message = if should_fail {
+                    format!(
+                        "case {} answers {} {} with a {} the failure model ({}) reads as a failure, but its snapshot shows no error for {}: the caller gets a success full of nulls — the isSuccess does not implement the model; `graphos-factory-core failure apply --dry-run` prints one that does, then regenerate the snapshot and read it (schema-authoring.md § Errors)",
+                        case, root, field, if status.starts_with('2') { format!("{} body", status) } else { format!("status {}", status) }, model.describe(), field
+                    )
+                } else {
+                    format!(
+                        "case {} answers {} {} with a {} {} the failure model ({}) reads as a success, but its snapshot shows the router failing the field: every such success reaches the caller as an error — the isSuccess does not implement the model (a method on a key the success body lacks does not run, and its missing result is a failure); `graphos-factory-core failure apply --dry-run` prints one that does; never keep a snapshot that records the error (schema-authoring.md § Errors)",
+                        case, root, field, status, "body", model.describe()
+                    )
+                };
+                findings.error(
+                    "failure-verdict-mismatch",
+                    message,
+                    Some(&format!("tests/cases/{}.expected.json", case)),
+                    None,
+                );
+            }
+        }
 
         // failure-case-missing (ADR 0072): every non-2xx status the
         // inventory documents for the operation needs one e2e case behind a
         // stub answering with it, so the error mapping is exercised and not
         // only declared. Unit suites set no response status in any
         // workspace, so only e2e counts. `4XX` is met by any 4xx stub and
-        // `default` by any non-2xx one.
+        // `default` by any non-2xx one, or, under a failure model read from
+        // the body, by a 2xx stub whose body carries the failure: that is
+        // how such a source answers its `default` errors.
         let error_statuses = inventory_error_statuses(key);
         if !error_statuses.is_empty() {
-            let callers: Vec<&String> = cases
-                .iter()
-                .filter(|(_, text)| passed_args(text, &field).is_some())
-                .map(|(n, _)| n)
-                .collect();
-            let answered: Vec<String> = callers
-                .iter()
-                .flat_map(|case| {
-                    mappings
-                        .iter()
-                        .filter(|(mn, m)| serves(mn, m, case))
-                        .filter(|(_, m)| stub_request_is_operations_own(m, key))
-                        .filter_map(|(_, m)| stub_status(m))
-                        .collect::<Vec<_>>()
-                })
-                .collect();
+            let answered: Vec<String> = own_stubs.iter().filter_map(|m| stub_status(m)).collect();
             // One finding per operation (plan item 10a), its missing statuses
             // in ascending order: the count reads as operations to look at.
             let mut missing: Vec<&(String, String)> = error_statuses
                 .iter()
                 .filter(|(status, _)| !answered.iter().any(|a| status_covers(status, a)))
+                .filter(|(status, _)| !(in_band_failure && status.eq_ignore_ascii_case("default")))
                 .collect();
             missing.sort_by_key(|(status, _)| status_order(status));
             if !missing.is_empty() {
@@ -3503,6 +3650,50 @@ fn lint_failure_cases(
             }
         }
     }
+    // failure-signal-untested (Phase 9e): a failure model read from the body
+    // is proven only by a case whose stub answers a 2xx carrying the
+    // failure, and the case's snapshot showing an error rather than nulls.
+    if in_body_models > 0 && !in_band_tested {
+        findings.warn(
+            "failure-signal-untested",
+            format!(
+                "{} included {} a failure model read from the body, and no e2e case stubs a 2xx answer that carries the failure — record one real failure (a bad id, a missing scope) and make it a case, so the snapshot shows the error the caller gets rather than nulls (testing.md § Error cases)",
+                in_body_models,
+                if in_body_models == 1 { "operation declares" } else { "operations declare" }
+            ),
+            Some("tests/cases"),
+            None,
+        );
+    }
+}
+
+/// Whether a case document calls `field`, with arguments or without: a
+/// field with no arguments is selected as `field { … }`, which
+/// [`passed_args`] does not see.
+fn case_calls(document: &str, field: &str) -> bool {
+    let code = crate::graphql::blank(document);
+    Regex::new(&format!(r"\b{}\s*[({{]", regex::escape(field)))
+        .unwrap()
+        .is_match(&code)
+}
+
+/// Whether a stub answers a 2xx (WireMock's default when no status is set)
+/// with a JSON body the failure model reads as a failure.
+fn stub_fails_in_band(mapping: &Value, model: &crate::failure_model::Model) -> bool {
+    if !stub_status(mapping).map_or(true, |s| s.starts_with('2')) {
+        return false;
+    }
+    let Some(response) = get(mapping, "response") else {
+        return false;
+    };
+    let body = match get(response, "jsonBody") {
+        Some(b) => b.clone(),
+        None => match get_str(response, "body").and_then(|b| crate::json::parse(b).ok()) {
+            Some(b) => b,
+            None => return false,
+        },
+    };
+    model.body_fails(&body) == Some(true)
 }
 
 fn lint_test_shape(
@@ -3917,8 +4108,114 @@ fn parse_error_path(b: &[u8], start: usize) -> (Vec<ErrorPathStep>, usize) {
     (steps, end)
 }
 
-/// Every `$.`-rooted path in one errors-mapping value (the `message`
-/// string's content, or the `extensions` block). Paths inside string
+/// Whether a model's signal is absent from a successful answer, so the
+/// `isSuccess` must fall back when the read is missing: an error object, or
+/// a body code declared by its failing values (a success carries some
+/// other value, or none).
+fn absent_on_success(model: &crate::failure_model::Model) -> bool {
+    use crate::failure_model::Signal;
+    match model.signal {
+        Signal::ErrorObject => true,
+        Signal::BodyCode | Signal::BodyFlag => model.success.is_none() && model.failing.is_some(),
+        Signal::HttpStatus => false,
+    }
+}
+
+/// Whether `expr` reads the path `steps` somewhere with no fallback after
+/// the read: past the path and any `->method(…)` or `.prop` chain on it,
+/// the next token is not `??` or `?!`. A method does not run on a missing
+/// key, so `$.error->eq(null)` is missing, and false, on every success.
+fn reads_unguarded(expr: &str, steps: &[String]) -> bool {
+    let b = expr.as_bytes();
+    error_mapping_paths(expr).iter().any(|p| {
+        let props: Vec<&str> = p
+            .steps
+            .iter()
+            .filter_map(|s| match s {
+                ErrorPathStep::Prop(n) => Some(n.as_str()),
+                ErrorPathStep::Item => None,
+            })
+            .collect();
+        if props.len() != steps.len() || !props.iter().zip(steps).all(|(a, b)| *a == b) {
+            return false;
+        }
+        let mut i = p.offset + p.text.len();
+        let skip_ws = |i: &mut usize| {
+            while *i < b.len() && b[*i].is_ascii_whitespace() {
+                *i += 1;
+            }
+        };
+        loop {
+            skip_ws(&mut i);
+            if b[i..].starts_with(b"->") {
+                i += 2;
+                while i < b.len() && is_ident_byte(b[i]) {
+                    i += 1;
+                }
+                skip_ws(&mut i);
+                if i < b.len() && b[i] == b'(' {
+                    match matching_close(b, i) {
+                        Some(close) => i = close + 1,
+                        None => return false,
+                    }
+                }
+            } else if i + 1 < b.len() && b[i] == b'.' && is_ident_byte(b[i + 1]) {
+                i += 1;
+                while i < b.len() && is_ident_byte(b[i]) {
+                    i += 1;
+                }
+            } else {
+                break;
+            }
+        }
+        !(b[i..].starts_with(b"??") || b[i..].starts_with(b"?!"))
+    })
+}
+
+/// Whether an `isSuccess` expression decides from the status alone: every
+/// `$` outside string literals and comments is `$(` or `$status`, and one
+/// is `$status`. Such an expression is consistent with an http-status model.
+fn reads_only_status(expr: &str) -> bool {
+    let b = expr.as_bytes();
+    let mut status = false;
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        match c {
+            b'\'' | b'"' => {
+                let mut j = i + 1;
+                while j < b.len() && b[j] != c {
+                    j += if b[j] == b'\\' { 2 } else { 1 };
+                }
+                i = j + 1;
+                continue;
+            }
+            b'#' => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            b'$' if b.get(i + 1) == Some(&b'(') => {}
+            b'$' if b[i + 1..].starts_with(b"status")
+                && !b.get(i + 7).copied().is_some_and(is_ident_byte) =>
+            {
+                status = true;
+            }
+            b'$' => return false,
+            _ => {}
+        }
+        i += 1;
+    }
+    status
+}
+
+/// Every path in one errors-mapping value (the `message` string's content,
+/// or the `extensions` block) that reads the response body: `$.`-rooted
+/// (`$.error.message`), `$->`-rooted for a body that is an array
+/// (`$->first.message`), or a bare path at an operand of a `$(…)`
+/// expression (`$(errorInfo.message ?? 'failed')`), which the connector reads
+/// from the body too. Paths inside string
 /// literals (`'…'`, `"…"`) and `#` comments are not paths. Only paths at the
 /// top level count — directly, or inside a `$(…)` expression: inside a
 /// method's arguments, a list or a `{ … }` subselection `$` is not
@@ -3953,7 +4250,10 @@ fn error_mapping_paths(expr: &str) -> Vec<ErrorPath> {
                 i += 2;
                 continue;
             }
-            b'$' if b.get(i + 1) == Some(&b'.')
+            b'$' if (b[i + 1..].starts_with(b".")
+                || b[i + 1..].starts_with(b"->")
+                || b[i + 1..].starts_with(b"?.")
+                || b[i + 1..].starts_with(b"?->"))
                 && !stack.iter().any(|hides| *hides)
                 && (i == 0 || !is_ident_byte(b[i - 1])) =>
             {
@@ -3968,6 +4268,30 @@ fn error_mapping_paths(expr: &str) -> Vec<ErrorPath> {
                 i = end.max(i + 2);
                 continue;
             }
+            c if (c.is_ascii_alphabetic() || c == b'_')
+                && !stack.is_empty()
+                && !stack.iter().any(|hides| *hides)
+                && at_operand(b, i) =>
+            {
+                let (name, after) = ident_at(b, i).unwrap_or_default();
+                if matches!(name.as_str(), "true" | "false" | "null") {
+                    i = after;
+                    continue;
+                }
+                // Continue past the name as `parse_error_path` would after
+                // `$`: it reads from the byte after the one it is given.
+                let (rest, end) = parse_error_path(b, after - 1);
+                let mut steps = vec![ErrorPathStep::Prop(name)];
+                steps.extend(rest);
+                let end = end.max(after);
+                out.push(ErrorPath {
+                    text: expr[i..end].to_string(),
+                    steps,
+                    offset: i,
+                });
+                i = end;
+                continue;
+            }
             b'(' | b'[' | b'{' => stack.push(true),
             b')' | b']' | b'}' => {
                 stack.pop();
@@ -3977,6 +4301,17 @@ fn error_mapping_paths(expr: &str) -> Vec<ErrorPath> {
         i += 1;
     }
     out
+}
+
+/// Whether byte `i` begins an operand of a `$(…)` expression: the first
+/// thing after `$(`, or the alternative after `??` or `?:`.
+fn at_operand(b: &[u8], i: usize) -> bool {
+    let mut j = i;
+    while j > 0 && b[j - 1].is_ascii_whitespace() {
+        j -= 1;
+    }
+    let before = &b[..j];
+    before.ends_with(b"$(") || before.ends_with(b"??") || before.ends_with(b"?:")
 }
 
 /// The `{ … }` contents of the `errors:` argument in a directive's argument
@@ -4168,7 +4503,6 @@ fn lint_error_paths(
         .flatten()
         .filter_map(|o| get_str(o, "key").map(|k| (k, o)))
         .collect();
-    let source_re = Regex::new(r#"\bsource\s*:\s*"([^"]*)""#).unwrap();
     let error_refs = |op: &Value| -> Vec<String> {
         get_arr(op, "errors")
             .into_iter()
@@ -4260,7 +4594,7 @@ fn lint_error_paths(
             None => continue,
         };
         let refs = error_refs(op);
-        if let Some(source) = source_re.captures(&field_text).map(|m| m[1].to_string()) {
+        if let Some(source) = connect_source(&field_text) {
             let slot = by_source.entry(source).or_default();
             slot.0.extend(refs.iter().cloned());
             slot.1 += 1;
@@ -4344,13 +4678,43 @@ fn success_lacks(body: &Value, shapes: &Object, steps: &[ErrorPathStep]) -> Opti
     Some(carried)
 }
 
+/// The `source:` a root field's @connect names, read from the directive's
+/// own arguments in the field's text: neither an argument named `source`
+/// nor a `source: "…"` inside a description or a comment is read.
+fn connect_source(text: &str) -> Option<String> {
+    crate::graphql::directives(text, "connect")
+        .into_iter()
+        .find_map(|d| {
+            let code = crate::graphql::blank(&d.args);
+            // The literal itself is blanked too: skip whitespace in the
+            // original.
+            let m = Regex::new(r"\bsource\s*:").unwrap().find(&code)?;
+            let rest = d.args[m.end()..].trim_start().strip_prefix('"')?;
+            Some(rest[..rest.find('"')?].to_string())
+        })
+}
+
 /// The string literal (`"…"` or `"""…"""`) after the `isSuccess:` key in a
 /// directive's argument text or a root field's text, and its byte offset.
 /// The key is found in the blanked text, so one inside a string or a comment
 /// is not read.
 fn is_success_value(text: &str) -> Option<(String, usize)> {
+    string_arg(text, "isSuccess")
+}
+
+/// The `selection:` string of a root field's `@connect`, read from the
+/// field's text the way [`is_success_value`] reads `isSuccess`.
+pub(crate) fn connect_selection(text: &str) -> Option<String> {
+    string_arg(text, "selection").map(|(s, _)| s)
+}
+
+/// The string literal after `key:` in directive argument text, found in the
+/// blanked text so a key inside a string or a comment is not read.
+fn string_arg(text: &str, key: &str) -> Option<(String, usize)> {
     let code = crate::graphql::blank(text);
-    let m = Regex::new(r"\bisSuccess\s*:").unwrap().find(&code)?;
+    let m = Regex::new(&format!(r"\b{}\s*:", regex::escape(key)))
+        .unwrap()
+        .find(&code)?;
     let bytes = text.as_bytes();
     let mut at = m.end();
     while at < bytes.len() && bytes[at].is_ascii_whitespace() {
@@ -4411,7 +4775,6 @@ fn lint_success_paths(
         .flatten()
         .filter_map(|o| get_str(o, "key").map(|k| (k, o)))
         .collect();
-    let source_re = Regex::new(r#"\bsource\s*:\s*"([^"]*)""#).unwrap();
     let success_body = |op: &Value| -> Option<Value> {
         let response = get(op, "response")?;
         if let Some(branch) = get(response, "referenced_shape") {
@@ -4491,7 +4854,7 @@ fn lint_success_paths(
                 }
             }
             None => {
-                if let Some(source) = source_re.captures(&field_text).map(|m| m[1].to_string()) {
+                if let Some(source) = connect_source(&field_text) {
                     by_source
                         .entry(source)
                         .or_default()
@@ -4551,6 +4914,300 @@ fn lint_success_paths(
                 Some(line_of(sdl, args_start + at + path.offset)),
             );
         }
+    }
+}
+
+/// The declared failure model against the connectors (Phase 9e, ADR 0141).
+/// Four warning rules:
+///
+/// - `failure-model-undeclared`: the selection includes operations and has
+///   no confirmed `defaults.failure`. How a source reports a failed call is
+///   a judgement, and only 5 of 59 measured workspaces had made it.
+/// - `failure-model-unapplied`: a confirmed model read from the body
+///   (`body-flag`, `body-code`, `error-object`) whose path the governing
+///   `isSuccess` (the operation's `@connect`, else its `@source`) does not
+///   read, or none at all: every failure then maps as a success full of
+///   nulls. And an `http-status` model under an `isSuccess` that decides
+///   something else.
+/// - `failure-message-unmapped`: a declared `message` path the governing
+///   `errors` block does not read, so the caller gets a generic message.
+/// - `failure-model-spec-disagrees`: the source pins a body flag for an
+///   operation (its success body requires a boolean pinned to one literal,
+///   one of its error responses the other) and the operation's confirmed
+///   model is not that flag.
+fn lint_failure_model(
+    sdl: &str,
+    schema_file: &str,
+    workspace: &Value,
+    selection: Option<&Value>,
+    inventory: Option<&Value>,
+    findings: &mut Findings,
+) {
+    use crate::failure_model::{self, Signal};
+    let (Some(selection), Some(inventory)) = (selection, inventory) else {
+        return;
+    };
+    let evidence = failure_model::spec_evidence(selection, inventory);
+    if evidence.included == 0 {
+        return;
+    }
+    const SHOWN: usize = 5;
+    let named = |keys: &[String]| -> String {
+        let mut s = keys
+            .iter()
+            .take(SHOWN)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if keys.len() > SHOWN {
+            s.push_str(&format!(" and {} more", keys.len() - SHOWN));
+        }
+        s
+    };
+
+    // Rule: failure-model-undeclared
+    let declared = failure_model::declared(selection);
+    if !declared.as_ref().is_some_and(|m| m.confirmed) {
+        let state = match &declared {
+            Some(m) => format!("is a draft ({}, `confirmed: false`)", m.describe()),
+            None => "has no `defaults.failure`".to_string(),
+        };
+        let hint = match &evidence.flag {
+            Some((path, v)) => format!(
+                "; the source pins `{}` to {} on success and {} in an error response for {} of the {} included operations, so a draft would read body-flag {} = {}",
+                path, v, !v, evidence.flagged, evidence.included, path, v
+            ),
+            None => "; the source document states no body signal, so read the vendor's error documentation: a 2xx body can still be a failure".to_string(),
+        };
+        findings.warn(
+            "failure-model-undeclared",
+            format!(
+                "selection.yaml {} — how this source reports a failed call (http-status, body-flag, body-code or error-object) decides whether a failure reaches the caller as an error or as a success full of nulls{}; `graphos-factory-core selection draft` proposes one, confirm it with the user (schema-authoring.md § Errors)",
+                state, hint
+            ),
+            Some(".factory/selection.yaml"),
+            None,
+        );
+    }
+
+    let shapes = get(inventory, "shapes")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let operations: HashMap<&str, &Value> = get_arr(inventory, "operations")
+        .into_iter()
+        .flatten()
+        .filter_map(|o| get_str(o, "key").map(|k| (k, o)))
+        .collect();
+    let field_prefix = get_str(workspace, "field_prefix").unwrap_or("");
+    let name_re = Regex::new(r#"\bname\s*:\s*"([^"]*)""#).unwrap();
+    // @source name -> (isSuccess expression, errors block).
+    let mut sources: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
+    for d in directives(sdl, "source") {
+        if let Some(name) = name_re.captures(&d.args).map(|m| m[1].to_string()) {
+            sources.insert(
+                name,
+                (
+                    is_success_value(&d.args).map(|(c, _)| c),
+                    errors_block(&d.args).map(|(b, _)| b),
+                ),
+            );
+        }
+    }
+    let reads = |expr: &str, steps: &[String]| -> bool {
+        error_mapping_paths(expr).iter().any(|p| {
+            let props: Vec<&str> = p
+                .steps
+                .iter()
+                .filter_map(|s| match s {
+                    ErrorPathStep::Prop(n) => Some(n.as_str()),
+                    ErrorPathStep::Item => None,
+                })
+                .collect();
+            props.len() == steps.len() && props.iter().zip(steps).all(|(a, b)| *a == b)
+        })
+    };
+
+    // (where the governing expression is, the model) -> operations.
+    let mut unapplied: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    let mut unmapped: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    let mut disagrees: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    let mut unguarded: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    for (key, entry) in get_obj(selection, "operations").into_iter().flatten() {
+        if !truthy(get(entry, "include")) {
+            continue;
+        }
+        let Some(op) = operations.get(key.as_str()) else {
+            continue;
+        };
+        let Some(model) = failure_model::effective(selection, key).filter(|m| m.confirmed) else {
+            continue;
+        };
+        if let Some((path, v)) = failure_model::spec_flag(op, &shapes) {
+            let agrees = model.signal == Signal::BodyFlag
+                && model.path.as_deref() == Some(path.as_str())
+                && model.success == Some(Value::Bool(v));
+            if !agrees {
+                disagrees
+                    .entry((format!("body-flag {} = {}", path, v), model.describe()))
+                    .or_default()
+                    .push(key.clone());
+            }
+        }
+        let Some(name) = get(entry, "graphql").and_then(|g| get_str(g, "name")) else {
+            continue;
+        };
+        let root = match get(entry, "graphql").and_then(|g| get_str(g, "root")) {
+            Some("mutation") => "Mutation",
+            _ => "Query",
+        };
+        let field = format!("{}_{}", field_prefix, name);
+        let Some(text) = root_field_text(sdl, root, &field) else {
+            continue;
+        };
+        let source = connect_source(&text);
+        let source_parts = source.as_ref().and_then(|s| sources.get(s));
+        let (expr, expr_at) = match is_success_value(&text) {
+            Some((c, _)) => (Some(c), format!("the {}.{} @connect", root, field)),
+            None => (
+                source_parts.and_then(|(e, _)| e.clone()),
+                format!(
+                    "the @source(name: \"{}\")",
+                    source.as_deref().unwrap_or("?")
+                ),
+            ),
+        };
+        if model.signal.in_body() {
+            if !expr.as_deref().is_some_and(|e| reads(e, &model.steps())) {
+                unapplied
+                    .entry((expr_at.clone(), model.describe()))
+                    .or_default()
+                    .push(key.clone());
+            } else if absent_on_success(&model)
+                && expr
+                    .as_deref()
+                    .is_some_and(|e| reads_unguarded(e, &model.steps()))
+            {
+                unguarded
+                    .entry((expr_at.clone(), model.describe()))
+                    .or_default()
+                    .push(key.clone());
+            }
+        } else if expr.as_deref().is_some_and(|e| !reads_only_status(e)) {
+            // A status-only isSuccess is how an operation overrides a body
+            // model on its @source: a @connect cannot unset the @source's.
+            unapplied
+                .entry((expr_at.clone(), model.describe()))
+                .or_default()
+                .push(key.clone());
+        }
+        if !model.message.is_empty() || model.code.is_some() {
+            let (block, block_at) = match errors_block(&text) {
+                Some((b, _)) => (Some(b), format!("the {}.{} @connect", root, field)),
+                None => (
+                    source_parts.and_then(|(_, b)| b.clone()),
+                    format!(
+                        "the @source(name: \"{}\")",
+                        source.as_deref().unwrap_or("?")
+                    ),
+                ),
+            };
+            // The mapping is inside each value's string literal.
+            let values = block
+                .as_deref()
+                .map(errors_block_values)
+                .unwrap_or_default();
+            let read = |path: &str| {
+                failure_model::parse_path(path).is_some_and(|steps| {
+                    let props = failure_model::props(&steps);
+                    values.iter().any(|(v, _)| reads(v, &props))
+                })
+            };
+            for path in &model.message {
+                if !read(path) {
+                    unmapped
+                        .entry((block_at.clone(), format!("message `{}`", path)))
+                        .or_default()
+                        .push(key.clone());
+                }
+            }
+            if let Some(code) = &model.code {
+                if !read(code) {
+                    unmapped
+                        .entry((block_at.clone(), format!("code `{}`", code)))
+                        .or_default()
+                        .push(key.clone());
+                }
+            }
+        }
+    }
+
+    // Rule: failure-model-unapplied
+    for ((at, model), keys) in &unapplied {
+        let message = if model == "http-status" {
+            format!(
+                "{} isSuccess reads the response body for {} of the included operations ({}), but their failure model is http-status — declare the body signal it reads, or make it read only `$status` (an operation that overrides a body model on its @source needs a @connect isSuccess that does) (schema-authoring.md § Errors)",
+                at, keys.len(), named(keys)
+            )
+        } else {
+            format!(
+                "{} isSuccess does not read the declared failure model, {}, for {} included {} ({}), so a failed call answered with a 2xx maps as a success full of nulls — write an isSuccess that reads it, falling back to the status when the body lacks it (schema-authoring.md § Errors)",
+                at,
+                model,
+                keys.len(),
+                if keys.len() == 1 { "operation" } else { "operations" },
+                named(keys)
+            )
+        };
+        findings.warn("failure-model-unapplied", message, Some(schema_file), None);
+    }
+    // Rule: failure-path-unguarded
+    for ((at, model), keys) in &unguarded {
+        findings.warn(
+            "failure-path-unguarded",
+            format!(
+                "{} isSuccess reads the failure model's path ({}) with no `??` after the read, for {} included {} ({}); a success does not carry it, a method does not run on a missing key, and a missing result is a failure, so every success reaches the caller as an error — fall back with `??` before the expression ends; `graphos-factory-core failure apply --dry-run` prints one that does (schema-authoring.md § Errors)",
+                at,
+                model,
+                keys.len(),
+                if keys.len() == 1 { "operation" } else { "operations" },
+                named(keys)
+            ),
+            Some(schema_file),
+            None,
+        );
+    }
+    // Rule: failure-message-unmapped
+    for ((at, path), keys) in &unmapped {
+        findings.warn(
+            "failure-message-unmapped",
+            format!(
+                "{} errors block does not read the declared failure {} for {} included {} ({}); the caller gets a generic error instead of the vendor's reason — map it into errors.message (a message) or errors.extensions (a code); `graphos-factory-core failure apply --dry-run` prints the block (schema-authoring.md § Errors)",
+                at,
+                path,
+                keys.len(),
+                if keys.len() == 1 { "operation" } else { "operations" },
+                named(keys)
+            ),
+            Some(schema_file),
+            None,
+        );
+    }
+    // Rule: failure-model-spec-disagrees
+    for ((spec, model), keys) in &disagrees {
+        findings.warn(
+            "failure-model-spec-disagrees",
+            format!(
+                "the source pins {} for {} included {} ({}), but the confirmed failure model is {} — one of them is wrong: correct the selection, or patch the pinned document if the vendor no longer answers that way",
+                spec,
+                keys.len(),
+                if keys.len() == 1 { "operation" } else { "operations" },
+                named(keys),
+                model
+            ),
+            Some(".factory/selection.yaml"),
+            None,
+        );
     }
 }
 
@@ -9614,6 +10271,7 @@ pub fn lint_workspace(dir: &Path, options: &LintOptions) -> LintResult {
     );
     lint_failure_cases(
         dir,
+        &sdl,
         &workspace,
         selection.as_ref(),
         inventory.as_ref(),
@@ -9696,6 +10354,14 @@ pub fn lint_workspace(dir: &Path, options: &LintOptions) -> LintResult {
             &mut findings,
         );
         lint_success_paths(
+            &sdl,
+            &schema_file,
+            &workspace,
+            selection.as_ref(),
+            inventory.as_ref(),
+            &mut findings,
+        );
+        lint_failure_model(
             &sdl,
             &schema_file,
             &workspace,

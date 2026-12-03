@@ -15,6 +15,7 @@ pub mod entity;
 pub mod env;
 pub mod envelope;
 pub mod factory_io;
+pub mod failure_model;
 pub mod findings;
 pub mod graphql;
 pub mod help;

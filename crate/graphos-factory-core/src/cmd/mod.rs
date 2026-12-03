@@ -3,6 +3,7 @@ pub mod codify;
 pub mod context;
 pub mod decisions;
 pub mod evidence;
+pub mod failure;
 pub mod findings;
 pub mod fixtures;
 pub mod infer;
@@ -56,6 +57,7 @@ pub const COMMANDS: &[(&str, Entry)] = &[
     ("scaffold", scaffold::main),
     ("selection", selection::main),
     ("links", links::main),
+    ("failure", failure::main),
     ("batch", batch::main),
     ("sources", sources::main),
     ("source-coverage", source_coverage::main),
@@ -109,6 +111,7 @@ pub fn flags(command: &str, verb: Option<&str>) -> Option<&'static Flags> {
         ("selection", Some("set")) => &selection_set::FLAGS,
         ("selection", Some("review")) => &selection_review::FLAGS,
         ("links", Some("apply")) => &links::APPLY_FLAGS,
+        ("failure", Some("apply")) => &failure::APPLY_FLAGS,
         ("batch", Some("find")) => &batch::FIND_FLAGS,
         ("sources", Some("pin")) => &sources::PIN_FLAGS,
         ("sources", Some("status")) => &sources::STATUS_FLAGS,

@@ -416,6 +416,12 @@ defaults:
   opaque_json_policy: forbid  # forbid | allow_with_reason — an undocumented JSON field fails lint under forbid
   null_handling: omit         # omit | send_null — what an explicit null argument sends; optional, a decisions.json entry overrides it per argument
   oauth_scope_lists: all_of   # all_of | any_of — how the source's OAuth scope list per operation reads; optional, all_of (OpenAPI's meaning) by default
+  failure:                    # how the source reports a failed call; an operation's own `failure:` overrides it
+    signal: body-flag         # http-status | body-flag | body-code | error-object
+    path: ok                  # where the signal is (not for http-status)
+    success: true             # body-flag / body-code: the value a success carries
+    message: error            # optional: where the vendor's message is
+    confirmed: true           # false while it is still `selection draft`'s proposal
 operations:
   get:/v2/incidents:
     include: true

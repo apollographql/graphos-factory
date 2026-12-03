@@ -2637,7 +2637,21 @@ pub fn build_prepared(prepared: &Prepared, op_key: &str) -> Result<Report, Strin
         .and_then(|fs| fs.connect.as_ref())
         .and_then(|c| c.selection.clone());
     let mapped = response_mapped(&op, &shapes, &dropped, selection_text.as_deref());
-    let error_config = effective_error_config(&loaded.sdl, op_key, inventory, &loaded.hints);
+    let mut error_config = effective_error_config(&loaded.sdl, op_key, inventory, &loaded.hints);
+    // The errors block reads only a failed call's body. Under a confirmed
+    // http-status model that is the error response, never this success
+    // shape, so a path it reads here is a namesake and consumes nothing
+    // (ADR 0141). isSuccess reads every response; a body model's failure
+    // arrives in this shape; with no confirmed model, neither is known.
+    let failure_in_status = loaded
+        .selection
+        .as_ref()
+        .and_then(|s| crate::failure_model::effective(s, op_key))
+        .is_some_and(|m| m.confirmed && !m.signal.in_body());
+    if failure_in_status {
+        error_config.message = None;
+        error_config.extensions = None;
+    }
     let consumed = response_consumed(&error_config);
     let consumed_paths: std::collections::BTreeSet<String> = consumed
         .iter()
