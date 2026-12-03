@@ -14,7 +14,7 @@
 //!
 //! Exit codes: 0 printed · 1 usage, an unreadable workspace, or a model that
 //! is missing or not confirmed (confirm it with the user first) · 2 nothing
-//! to print (an `http-status` model with no message or code, and no
+//! to print (an `http-status` model with no message, code or extension, and no
 //! operation of its own).
 
 use crate::args::{Args, Flags};
@@ -130,6 +130,18 @@ fn apply(argv: &[String]) -> i32 {
         return 1;
     };
     refused.extend(unconfirmed(&default, "defaults.failure"));
+    // An extension the block writes itself, or the router does, would be
+    // overwritten or would overwrite it.
+    let mut misnamed: std::collections::BTreeSet<String> = Default::default();
+    for model in std::iter::once(default.clone()).chain(
+        get_obj(&selection, "operations")
+            .into_iter()
+            .flatten()
+            .filter(|(_, e)| truthy(get(e, "include")))
+            .filter_map(|(_, e)| get(e, "failure").and_then(Model::from_value)),
+    ) {
+        misnamed.extend(model.bad_extension_names().into_iter().map(str::to_string));
+    }
 
     let mut printed: Vec<Printed> = Vec::new();
     let source_at = format!("@source(name: \"{}\")", source);
@@ -191,7 +203,9 @@ fn apply(argv: &[String]) -> i32 {
         }
         // The @connect inherits the @source's errors block unless its own
         // model names a different message or code.
-        let errors = (own.message != default.message || own.code != default.code)
+        let errors = (own.message != default.message
+            || own.code != default.code
+            || own.extensions != default.extensions)
             .then(|| own.errors_block(&label))
             .flatten();
         let model = match (&payload, own.signal.in_body() && own.partial) {
@@ -218,18 +232,29 @@ fn apply(argv: &[String]) -> i32 {
         ) else {
             continue;
         };
-        for path in model.message.iter().chain(model.code.iter()) {
+        for (_, path) in model.mapped_paths() {
             if let Some(fixed) =
                 failure_model::unmarked_array_path(path, op, &shapes, model.signal.in_body())
             {
-                unmarked.insert((path.clone(), fixed));
+                unmarked.insert((path.to_string(), fixed));
             }
         }
     }
     // Nothing is printed then: a block that reads the path is wrong. Nor
     // under an unconfirmed default: the @source's arguments are its, and an
     // operation's own isSuccess depends on whether the @source reads a body.
-    if !unmarked.is_empty() || !default.confirmed {
+    for name in &misnamed {
+        refused.push(format!(
+            "the failure model's extension `{}` is not allowed: name each extension with a GraphQL name other than {} (the block writes `vendorCode` and `httpStatus`, and the router `code`)",
+            name,
+            Model::RESERVED_EXTENSIONS
+                .iter()
+                .map(|n| format!("`{}`", n))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if !unmarked.is_empty() || !misnamed.is_empty() || !default.confirmed {
         printed.clear();
     }
     for (path, fixed) in &unmarked {

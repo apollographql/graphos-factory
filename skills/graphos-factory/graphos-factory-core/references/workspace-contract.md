@@ -420,7 +420,10 @@ defaults:
     signal: body-flag         # http-status | body-flag | body-code | error-object
     path: ok                  # where the signal is (not for http-status)
     success: true             # body-flag / body-code: the value a success carries
-    message: error            # optional: where the vendor's message is
+    message: error            # optional: where the vendor's message is; a list is tried in order
+    code: error_code          # optional: its machine-readable code, as errors.extensions.vendorCode; a list is tried in order
+    extensions:               # optional: more of the failure body, as errors.extensions entries (not code, vendorCode, httpStatus)
+      requestId: request_id
     confirmed: true           # false while it is still `selection draft`'s proposal
 operations:
   get:/v2/incidents:

@@ -695,11 +695,16 @@ own `failure:`). Its fields:
 - `message`: where the vendor's reason is. Give a list, tried in order, when
   different statuses carry different bodies. Write the list one path per
   line (`- errors[].message`): a bare `[]` cannot sit inside `[…]`.
-- `code`: where the vendor's machine-readable error code is.
+- `code`: where the vendor's machine-readable error code is. Like
+  `message`, a list is tried in order: `[status.error.error_code,
+  error_code]` reads the code a 200 failure carries, else a 4xx's.
+- `extensions`: more of the failure body a caller may need, by name:
+  `requestId: errorInfo.requestId`. Each name maps to a path or a list. The
+  names `code`, `vendorCode` and `httpStatus` are taken.
 - `partial: false` (rare): see partial answers below.
 - `confirmed`.
 
-`message` and `code` mark an array's first item with `[]`:
+`message`, `code` and each extension mark an array's first item with `[]`:
 `errors[].message`, or `[].message` for a body that is an array.
 
 **Never write `isSuccess` or `errors` by hand when a model describes the
@@ -750,9 +755,12 @@ rejected order in it. Without it, that failure reads as a success.
 
 The `errors` block it prints maps `message` from each declared path in
 order, ending in `'<API> request failed'`, because several statuses on every
-API answer with no body. `extensions` carries `httpStatus`, and
-`vendorCode` when a `code` is declared. It sits beside the router's own
-`code` (`CONNECTOR_FETCH`), never over it.
+API answer with no body. `extensions` carries `vendorCode` when a `code` is
+declared, then each declared extension, then `httpStatus`. `vendorCode`
+sits beside the router's own `code` (`CONNECTOR_FETCH`), never over it.
+A failure-body field mapped this way counts as consumed in source coverage,
+so a field every operation's failure carries (a request id) is mapped once
+in the model, not omitted operation by operation.
 
 Replacing a hand-written block with the printed one changes what callers
 see. A block that put the vendor's code in `extensions.code` (for example
@@ -770,8 +778,9 @@ literals in the success and error responses, else `http-status` with a note
 that the document states no body signal. Most do not: read the vendor's
 error documentation and confirm the model with the user before you rely on
 the draft. `failure apply` refuses a model that is not confirmed. It also
-refuses a `message` or `code` that crosses an array the source documents
-without `[]`, which would map a list where a string belongs.
+refuses a `message`, `code` or extension path that crosses an array the
+source documents without `[]`, which would map a list where a string
+belongs, and an extension named `code`, `vendorCode` or `httpStatus`.
 
 Lint compares a confirmed model with the connectors:
 - `failure-model-undeclared`: none is confirmed.
@@ -781,10 +790,10 @@ Lint compares a confirmed model with the connectors:
 - `failure-path-unguarded`: an error object, or a failing value, is read
   with no `??` after the read.
 - `failure-message-unmapped`: the `errors` block does not read a declared
-  `message` or `code` that a body of the operation carries. A path no body
-  of that operation carries (its error bodies, and its success body under a
-  model read from the body) is not required: one message list serves every
-  operation the model governs.
+  `message`, `code` or extension path that a body of the operation
+  carries. A path no body of that operation carries (its error bodies,
+  and every branch of its success response under a model read from the
+  body) is not required: one model serves every operation it governs.
 - `failure-model-spec-disagrees`: the source pins a different flag.
 - `failure-verdict-mismatch` (an error): a snapshot shows the router failing
   an answer the model reads as a success, or passing one it reads as a

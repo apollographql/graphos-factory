@@ -16,6 +16,9 @@
 //!     path: ok            # the body property that carries it
 //!     success: true       # body-flag / body-code: the value a success carries
 //!     message: error      # optional: where the vendor's message is
+//!     code: error_code    # optional: its machine-readable code
+//!     extensions:         # optional: more of the failure body for a caller
+//!       requestId: request_id
 //!     confirmed: true
 //! ```
 //!
@@ -141,8 +144,12 @@ pub struct Model {
     /// Where the vendor's message is, in the order to try: different
     /// statuses can carry different bodies. Empty when none is declared.
     pub message: Vec<String>,
-    /// Where the vendor's machine-readable error code is.
-    pub code: Option<String>,
+    /// Where the vendor's machine-readable error code is, in the order to
+    /// try, like `message`. Empty when none is declared.
+    pub code: Vec<String>,
+    /// More of the failure body to hand a caller, as `errors.extensions`
+    /// entries: each name with its paths, tried in order. Declared order.
+    pub extensions: Vec<(String, Vec<String>)>,
     /// Whether a failure signal beside a non-null payload is a partial
     /// answer that stays data (the default). `false` for a write whose
     /// failure body echoes what was sent rather than what happened.
@@ -153,21 +160,31 @@ pub struct Model {
 impl Model {
     pub fn from_value(v: &Value) -> Option<Model> {
         let signal = Signal::parse(get_str(v, "signal")?)?;
-        let message = match get(v, "message") {
-            Some(Value::String(m)) => vec![m.clone()],
-            Some(Value::Array(ms)) => ms
-                .iter()
-                .filter_map(|m| m.as_str().map(str::to_string))
-                .collect(),
-            _ => Vec::new(),
+        let paths = |v: Option<&Value>| -> Vec<String> {
+            match v {
+                Some(Value::String(m)) => vec![m.clone()],
+                Some(Value::Array(ms)) => ms
+                    .iter()
+                    .filter_map(|m| m.as_str().map(str::to_string))
+                    .collect(),
+                _ => Vec::new(),
+            }
         };
+        let message = paths(get(v, "message"));
+        let extensions = get_obj(v, "extensions")
+            .into_iter()
+            .flatten()
+            .map(|(name, p)| (name.clone(), paths(Some(p))))
+            .filter(|(_, p)| !p.is_empty())
+            .collect();
         Some(Model {
             signal,
             path: get_str(v, "path").map(str::to_string),
             success: get(v, "success").cloned(),
             failing: get(v, "failing").cloned(),
             message,
-            code: get_str(v, "code").map(str::to_string),
+            code: paths(get(v, "code")),
+            extensions,
             partial: get(v, "partial").and_then(Value::as_bool).unwrap_or(true),
             confirmed: truthy(get(v, "confirmed")),
         })
@@ -184,8 +201,47 @@ impl Model {
         self.message.iter().filter_map(|m| parse_path(m)).collect()
     }
 
-    pub fn code_path(&self) -> Option<Vec<Step>> {
-        self.code.as_deref().and_then(parse_path)
+    /// Each declared code path, parsed, as [`Model::message_paths`].
+    pub fn code_paths(&self) -> Vec<Vec<Step>> {
+        self.code.iter().filter_map(|c| parse_path(c)).collect()
+    }
+
+    /// Every path the `errors` block reads, each with what it is for, as
+    /// lint and `failure apply` name it: `message`, `code`, `extension
+    /// requestId`.
+    pub fn mapped_paths(&self) -> Vec<(String, &str)> {
+        let mut out: Vec<(String, &str)> = Vec::new();
+        out.extend(
+            self.message
+                .iter()
+                .map(|m| ("message".to_string(), m.as_str())),
+        );
+        out.extend(self.code.iter().map(|c| ("code".to_string(), c.as_str())));
+        for (name, paths) in &self.extensions {
+            out.extend(
+                paths
+                    .iter()
+                    .map(|p| (format!("extension {}", name), p.as_str())),
+            );
+        }
+        out
+    }
+
+    /// The `extensions` names the `errors` block writes itself, or the
+    /// router does: a declared extension may not take one.
+    pub const RESERVED_EXTENSIONS: [&'static str; 3] = ["code", "vendorCode", "httpStatus"];
+
+    /// Declared extension names that are reserved or not GraphQL names.
+    pub fn bad_extension_names(&self) -> Vec<&str> {
+        self.extensions
+            .iter()
+            .map(|(n, _)| n.as_str())
+            .filter(|n| {
+                Self::RESERVED_EXTENSIONS.contains(n)
+                    || !n.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                    || !n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            })
+            .collect()
     }
 
     /// One line naming the model, for messages: `body-flag ok = true`.
@@ -444,8 +500,25 @@ impl Model {
             .iter()
             .map(|s| render_path(s))
             .collect();
-        let code = self.code_path().map(|s| render_path(&s));
-        if messages.is_empty() && code.is_none() {
+        // One path reads as itself; several are tried in order.
+        let read = |steps: Vec<Vec<Step>>| -> Option<String> {
+            let rendered: Vec<String> = steps.iter().map(|s| render_path(s)).collect();
+            match rendered.len() {
+                0 => None,
+                1 => rendered.into_iter().next(),
+                _ => Some(format!("$({})", rendered.join(" ?? "))),
+            }
+        };
+        let code = read(self.code_paths());
+        let extras: Vec<(String, String)> = self
+            .extensions
+            .iter()
+            .filter_map(|(name, paths)| {
+                let steps = paths.iter().filter_map(|p| parse_path(p)).collect();
+                read(steps).map(|r| (name.clone(), r))
+            })
+            .collect();
+        if messages.is_empty() && code.is_none() && extras.is_empty() {
             return None;
         }
         let fallback = literal(&Value::from(format!("{} request failed", label)));
@@ -459,6 +532,9 @@ impl Model {
             // Beside the router's own `code` (CONNECTOR_FETCH and the like),
             // never over it: a caller keeps the router's classification.
             extensions.push_str(&format!("    vendorCode: {}\n", code));
+        }
+        for (name, read) in extras {
+            extensions.push_str(&format!("    {}: {}\n", name, read));
         }
         extensions.push_str("    httpStatus: $status\n");
         Some(format!(
@@ -575,7 +651,7 @@ impl Model {
             .first()
             .map(|m| (m.as_str(), "failed"))
             .into_iter()
-            .chain(self.code.as_deref().map(|c| (c, "FAILED")));
+            .chain(self.code.first().map(|c| (c.as_str(), "FAILED")));
         for (path, placeholder) in fills {
             let Some(parsed) = parse_path(path) else {
                 continue;
@@ -1029,6 +1105,51 @@ mod tests {
         );
         let none = Model::from_value(&json!({"signal": "http-status"})).unwrap();
         assert_eq!(none.errors_block("Widget Co"), None);
+    }
+
+    /// A code may be a list, tried in order like a message, and the model
+    /// may carry more extensions, printed after `vendorCode` in declared
+    /// order. A model with only extensions still prints a block.
+    #[test]
+    fn a_code_may_be_a_list_and_extensions_are_carried() {
+        let m = Model::from_value(&json!({"signal": "http-status",
+            "message": "error.message",
+            "code": ["status.error.error_code", "error_code"],
+            "extensions": {"requestId": "request_id", "parameter": ["errors[].parameter", "parameter"]}}))
+        .unwrap();
+        assert_eq!(m.code, vec!["status.error.error_code", "error_code"]);
+        assert_eq!(
+            m.errors_block("Widget Co").unwrap(),
+            "errors: {\n    message: \"$($.error.message ?? 'Widget Co request failed')\"\n    extensions: \"\"\"\n    vendorCode: $($.status.error.error_code ?? $.error_code)\n    requestId: $.request_id\n    parameter: $($.errors->first.parameter ?? $.parameter)\n    httpStatus: $status\n    \"\"\"\n  }"
+        );
+        let names: Vec<String> = m
+            .mapped_paths()
+            .into_iter()
+            .map(|(w, p)| format!("{} {}", w, p))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "message error.message",
+                "code status.error.error_code",
+                "code error_code",
+                "extension requestId request_id",
+                "extension parameter errors[].parameter",
+                "extension parameter parameter",
+            ]
+        );
+        let only = Model::from_value(
+            &json!({"signal": "http-status", "extensions": {"requestId": "request_id"}}),
+        )
+        .unwrap();
+        assert!(only
+            .errors_block("Widget Co")
+            .unwrap()
+            .contains("    requestId: $.request_id\n"));
+        let bad = Model::from_value(&json!({"signal": "http-status",
+            "extensions": {"code": "x", "vendorCode": "y", "1st": "z", "ok_name": "w"}}))
+        .unwrap();
+        assert_eq!(bad.bad_extension_names(), vec!["code", "vendorCode", "1st"]);
     }
 
     /// Every printed form falls back with `??` before the expression ends,

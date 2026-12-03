@@ -214,8 +214,25 @@
           "description": "Whether a failure signal beside a non-null payload is a partial answer that stays data (default true). The payload is the one rooted path the operation's connector selects (`$.data.order { … }`). false for a write whose failure body echoes what was sent rather than what happened."
         },
         "code": {
-          "$ref": "#/$defs/body_path",
-          "description": "Where the vendor's machine-readable error code is (`error.code`, `errors[].extensions.code`); the connector's errors.extensions carries it as `vendorCode`, beside the router's own `code`, for a caller to act on without parsing the message."
+          "description": "Where the vendor's machine-readable error code is (`error.code`, `errors[].extensions.code`): one path, or a list tried in order when different statuses carry different bodies. The connector's errors.extensions carries it as `vendorCode`, beside the router's own `code`, for a caller to act on without parsing the message.",
+          "oneOf": [
+            { "$ref": "#/$defs/body_path" },
+            { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/body_path" } }
+          ]
+        },
+        "extensions": {
+          "type": "object",
+          "description": "More of the failure body to hand a caller, as errors.extensions entries: each name maps to one path, or a list tried in order (`requestId: errorInfo.requestId`). A name is a GraphQL name other than `code` (the router's), `vendorCode` and `httpStatus` (the block's own).",
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+            "not": { "enum": ["code", "vendorCode", "httpStatus"] }
+          },
+          "additionalProperties": {
+            "oneOf": [
+              { "$ref": "#/$defs/body_path" },
+              { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/body_path" } }
+            ]
+          }
         },
         "confirmed": {
           "type": "boolean",

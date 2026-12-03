@@ -700,6 +700,135 @@ fn failure_apply_prints_what_a_confirmed_model_asks_for() {
     assert!(err.contains("write `errors[].message`"), "{}", err);
 }
 
+/// A model's code list and extensions: `failure apply` prints them, an
+/// operation whose own model differs only in its extensions gets its own
+/// block, lint asks for every path a body of the operation carries, and a
+/// reserved extension name is refused by `failure apply` and the contract.
+#[test]
+fn a_code_list_and_extensions_are_printed_mapped_and_named_safely() {
+    const RICH: &str = "  failure:\n    signal: body-flag\n    path: ok\n    success: true\n    message: error\n    code: [error_code, code]\n    extensions:\n      requestId: request_id\n    confirmed: true\n";
+    let dir = workspace(Ws {
+        failure: RICH,
+        ..Ws::default()
+    });
+    carry(dir.path(), &["error_code", "code", "request_id"]);
+    let (code, out, err) = apply(dir.path());
+    assert_eq!(code, 0, "{}{}", out, err);
+    assert!(
+        out.contains("    vendorCode: $($.error_code ?? $.code)\n    requestId: $.request_id\n    httpStatus: $status\n"),
+        "{}",
+        out
+    );
+
+    // The fixture's block reads only `$.error`: the code paths and the
+    // extension are each reported.
+    let unmapped: Vec<String> = findings(dir.path())
+        .into_iter()
+        .filter(|(r, _)| r == "failure-message-unmapped")
+        .map(|(_, m)| m)
+        .collect();
+    assert_eq!(unmapped.len(), 3, "{:?}", unmapped);
+    for part in [
+        "code `error_code`",
+        "code `code`",
+        "extension requestId `request_id`",
+    ] {
+        assert!(
+            unmapped.iter().any(|m| m.contains(part)),
+            "{} in {:?}",
+            part,
+            unmapped
+        );
+    }
+
+    // Pasting the printed block maps them all.
+    let block = out[out.find("errors: {").unwrap()..].trim_end().to_string();
+    let schema = dir.path().join("widget-co.graphql");
+    let sdl = std::fs::read_to_string(&schema).unwrap();
+    std::fs::write(&schema, sdl.replace(ERRORS, &block)).unwrap();
+    assert_eq!(
+        rules(dir.path())
+            .into_iter()
+            .filter(|r| r == "failure-message-unmapped")
+            .count(),
+        0
+    );
+
+    // An operation whose own model adds an extension gets its own block.
+    let sel = dir.path().join(".factory/selection.yaml");
+    let text = std::fs::read_to_string(&sel).unwrap();
+    let own = RICH
+        .replace(
+            "      requestId: request_id\n",
+            "      requestId: request_id\n      traceId: trace_id\n",
+        )
+        .replace("\n  ", "\n    ");
+    std::fs::write(
+        &sel,
+        text.replace(
+            "    graphql:\n      root: query\n",
+            &format!("  {}    graphql:\n      root: query\n", own),
+        ),
+    )
+    .unwrap();
+    let (code, out, err) = apply(dir.path());
+    assert_eq!(code, 0, "{}{}", out, err);
+    let connect = &out[out
+        .find("# the Query.widget_co_listWidgets @connect")
+        .expect(&out)..];
+    assert!(connect.contains("    traceId: $.trace_id\n"), "{}", connect);
+
+    // An excluded operation's model is not applied, so its names do not
+    // block the rest.
+    let text = std::fs::read_to_string(&sel).unwrap();
+    std::fs::write(
+        &sel,
+        format!(
+            "{}  \"get:/gadgets\":\n    include: false\n    failure:\n      signal: http-status\n      extensions:\n        code: request_id\n      confirmed: true\n",
+            text
+        ),
+    )
+    .unwrap();
+    let (code, out, err) = apply(dir.path());
+    assert_eq!(code, 0, "{}{}", out, err);
+
+    // A reserved name is refused, and nothing is printed.
+    let reserved = workspace(Ws {
+        failure: &*Box::leak(
+            RICH.replace("requestId: request_id", "vendorCode: request_id")
+                .into_boxed_str(),
+        ),
+        ..Ws::default()
+    });
+    let (code, out, err) = apply(reserved.path());
+    assert_eq!(code, 1);
+    assert_eq!(out, "");
+    assert!(
+        err.contains("extension `vendorCode` is not allowed"),
+        "{}",
+        err
+    );
+    let contract = graphos_factory_core::lint::lint_workspace(
+        reserved.path(),
+        &graphos_factory_core::lint::LintOptions {
+            schemas_dir: None,
+            skip_evidence: true,
+            target: &graphos_factory_core::target::BARE,
+        },
+    )
+    .findings;
+    assert!(
+        contract.iter().any(|f| f.severity == "error"
+            && f.message.contains("vendorCode")
+            && f.message.contains("not an allowed property name")),
+        "{:?}",
+        contract
+            .iter()
+            .map(|f| (&f.rule, &f.message))
+            .collect::<Vec<_>>()
+    );
+}
+
 const ERROR_OBJECT: &str =
     "  failure:\n    signal: error-object\n    path: error\n    confirmed: true\n";
 

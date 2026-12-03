@@ -5240,6 +5240,17 @@ fn an_error_path_the_success_responses_error_branch_carries_resolves_under_a_bod
         "{}",
         found[0].0
     );
+    // The inventory resolving the payload branch (`referenced_shape`)
+    // changes nothing: the failure is the other branch.
+    let mut resolved = in_band_bodies();
+    for (op, shape) in [(0, "WidgetList"), (1, "Widget")] {
+        resolved["operations"][op]["response"]["referenced_shape"] =
+            json!(format!("#/shapes/{}", shape));
+    }
+    assert_eq!(
+        errpath_findings_under(BODY_FLAG, &inband, &resolved),
+        Vec::new()
+    );
 }
 
 #[test]

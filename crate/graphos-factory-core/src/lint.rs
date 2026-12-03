@@ -4633,8 +4633,9 @@ fn is_scalar_shape(s: &Value) -> bool {
 
 /// The bodies a failed call to `op` can answer with: every documented
 /// error body (`errors[].shape_ref`) and, when its failure model reads the
-/// body (`in_body`), its success response too, since such a source reports
-/// a failure with a 2xx. A `oneOf`/`anyOf` success response counts once per
+/// body (`in_body`), its whole success response too (every branch, not only
+/// the one the inventory resolved as the payload), since such a source
+/// reports a failure with a 2xx. A `oneOf`/`anyOf` success response counts once per
 /// branch, so a path the error branch carries resolves. Bodies are
 /// deduplicated by their resolved shape.
 fn failure_bodies(op: &Value, shapes: &Object, in_body: bool) -> Vec<Value> {
@@ -4645,7 +4646,13 @@ fn failure_bodies(op: &Value, shapes: &Object, in_body: bool) -> Vec<Value> {
         .map(|r| crate::json::object(vec![("$ref", Value::from(r))]))
         .collect();
     if in_body {
-        if let Some(body) = success_body(op) {
+        // The whole response, not the success branch the inventory resolved
+        // (`referenced_shape`): the failure is the other branch.
+        let whole = get(op, "response")
+            .and_then(|r| get_str(r, "shape_ref"))
+            .map(|r| crate::json::object(vec![("$ref", Value::from(r))]))
+            .or_else(|| success_body(op));
+        if let Some(body) = whole {
             let branches = deref_shape(&body, shapes)
                 .and_then(|root| get_arr(root, "oneOf").or_else(|| get_arr(root, "anyOf")))
                 .cloned();
@@ -5376,7 +5383,7 @@ fn lint_failure_model(
                 .or_default()
                 .push(key.clone());
         }
-        if !model.message.is_empty() || model.code.is_some() {
+        if !model.mapped_paths().is_empty() {
             let (block, block_at) = match errors_block(&text) {
                 Some((b, _)) => (Some(b), format!("the {}.{} @connect", root, field)),
                 None => (
@@ -5423,18 +5430,10 @@ fn lint_failure_model(
                             }))
                 })
             };
-            for path in &model.message {
+            for (what, path) in model.mapped_paths() {
                 if !read(path) {
                     unmapped
-                        .entry((block_at.clone(), format!("message `{}`", path)))
-                        .or_default()
-                        .push(key.clone());
-                }
-            }
-            if let Some(code) = &model.code {
-                if !read(code) {
-                    unmapped
-                        .entry((block_at.clone(), format!("code `{}`", code)))
+                        .entry((block_at.clone(), format!("{} `{}`", what, path)))
                         .or_default()
                         .push(key.clone());
                 }
@@ -5482,7 +5481,7 @@ fn lint_failure_model(
         findings.warn(
             "failure-message-unmapped",
             format!(
-                "{} errors block does not read the declared failure {} for {} included {} ({}); the caller gets a generic error instead of the vendor's reason — map it into errors.message (a message) or errors.extensions (a code); `graphos-factory-core failure apply --dry-run` prints the block (schema-authoring.md § Errors)",
+                "{} errors block does not read the declared failure {} for {} included {} ({}); the caller gets a generic error instead of the vendor's reason — map it into errors.message (a message) or errors.extensions (a code or an extension); `graphos-factory-core failure apply --dry-run` prints the block (schema-authoring.md § Errors)",
                 at,
                 path,
                 keys.len(),
