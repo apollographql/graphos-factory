@@ -1479,10 +1479,14 @@ fn lint_selection(
         (Some(s), Some(i)) => (s, i),
         _ => return,
     };
-    let ops = get_arr(inventory, "operations")
-        .cloned()
-        .unwrap_or_default();
-    let by_key = |key: &str| ops.iter().find(|o| get_str(o, "key") == Some(key));
+    // The first operation with each key, as a scan from the front finds it.
+    let mut first: std::collections::HashMap<&str, &Value> = std::collections::HashMap::new();
+    for op in get_arr(inventory, "operations").into_iter().flatten() {
+        if let Some(key) = get_str(op, "key") {
+            first.entry(key).or_insert(op);
+        }
+    }
+    let by_key = |key: &str| first.get(key).copied();
     let mut names: Vec<(String, String)> = Vec::new();
     for (key, entry) in get_obj(selection, "operations").into_iter().flatten() {
         let op = match by_key(key) {
@@ -10458,6 +10462,13 @@ fn lint_secret_fields(
 
 /// Lint a service workspace.
 pub fn lint_workspace(dir: &Path, options: &LintOptions) -> LintResult {
+    // Every rule reads the schema and the source document on its own; the
+    // run computes each reading once and every later rule reads that (ADR
+    // 0150).
+    crate::run_cache::scoped(|| lint_workspace_once(dir, options))
+}
+
+fn lint_workspace_once(dir: &Path, options: &LintOptions) -> LintResult {
     let mut findings = Findings::default();
     let workspace = match load_yaml_file(dir, ".factory/workspace.yaml", &mut findings) {
         Some(w) => w,
@@ -10848,5 +10859,35 @@ mod flat_arg_tests {
         assert_eq!(flat_arg("$args.body ?? \"x\""), None);
         assert_eq!(flat_arg("$args.a.b?"), None);
         assert_eq!(flat_arg("?$args.body"), None);
+    }
+}
+
+#[cfg(test)]
+mod run_cache_tests {
+    use super::*;
+
+    /// `lint_workspace` runs inside the run cache; `lint_workspace_once`
+    /// alone reads every input from scratch. On the public pilot they report
+    /// the same findings, byte for byte, in the same order.
+    #[test]
+    fn a_cached_lint_reports_what_an_uncached_one_does() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pilots/graphos/gitea");
+        let options = LintOptions {
+            schemas_dir: None,
+            skip_evidence: false,
+            target: &crate::target::BARE,
+        };
+        let report = |r: LintResult| {
+            assert!(!crate::run_cache::active());
+            (
+                serde_json::to_string_pretty(&r.findings).unwrap(),
+                r.errors,
+                r.warnings,
+            )
+        };
+        let uncached = report(lint_workspace_once(&dir, &options));
+        let cached = report(lint_workspace(&dir, &options));
+        assert!(!uncached.0.is_empty() && uncached.0 != "[]");
+        assert_eq!(cached, uncached);
     }
 }

@@ -26,11 +26,13 @@ const METHODS: [&str; 8] = [
     "get", "put", "post", "delete", "patch", "head", "options", "trace",
 ];
 
-fn json_content() -> Regex {
-    Regex::new(r"(?i)^application/([a-z0-9!#$&^_.+-]*\+)?json\b").unwrap()
+fn json_content() -> &'static Regex {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)^application/([a-z0-9!#$&^_.+-]*\+)?json\b").unwrap())
 }
-fn form_content() -> Regex {
-    Regex::new(r"(?i)^application/x-www-form-urlencoded\b").unwrap()
+fn form_content() -> &'static Regex {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)^application/x-www-form-urlencoded\b").unwrap())
 }
 /// `application/json` and its `+json` vendor forms (shared with the Swagger reader).
 pub fn is_json_content_type(t: &str) -> bool {
@@ -1714,17 +1716,17 @@ pub(crate) fn is_generic_link_name(normalized: &str) -> bool {
 /// whose identifying operation is not itself a target (`Commit.sha` returned
 /// by `get:/repos/{repo}/commits/{sha}` against a canonical `get:/blobs/{sha}`).
 /// A shape only a `$ref` from a response reaches has no operation returning
-/// it, so its set is empty.
-fn shapes_own_params(operations: &[Pending], target: &str) -> HashSet<String> {
-    let mut own = HashSet::new();
+/// it, so it has no entry. Read once per build, keyed by shape: asked per
+/// shape, it walked every operation for every shape.
+fn shapes_own_params(operations: &[Pending]) -> HashMap<String, HashSet<String>> {
+    let mut by_shape: HashMap<String, HashSet<String>> = HashMap::new();
     for pending in operations {
-        let returns_target = get(&pending.record, "response")
+        let Some(target) = get(&pending.record, "response")
             .and_then(|r| get_str(r, "shape_ref"))
             .map(shape_name)
-            == Some(target);
-        if !returns_target {
+        else {
             continue;
-        }
+        };
         let path = match get_str(&pending.record, "path") {
             Some(p) => p.trim_end_matches('/'),
             None => continue,
@@ -1735,12 +1737,15 @@ fn shapes_own_params(operations: &[Pending], target: &str) -> HashSet<String> {
             }
             if let Some(name) = get_str(param, "name") {
                 if path.ends_with(&format!("{{{}}}", name)) {
-                    own.insert(normalize_link_name(name));
+                    by_shape
+                        .entry(target.to_string())
+                        .or_default()
+                        .insert(normalize_link_name(name));
                 }
             }
         }
     }
-    own
+    by_shape
 }
 
 /// How deep the relationship walk descends through inline `properties` and
@@ -1916,8 +1921,10 @@ fn attach_candidate_entity_links(operations: &[Pending], resolved_shapes: &mut O
     // shape for the same reason), and the walk covers the shape's whole
     // inline tree — root-array items, nested lists, nested objects — so a
     // foreign key on a list item is found where the benchmark found it.
+    let own_by_shape = shapes_own_params(operations);
+    let none = HashSet::new();
     for target in response_shape_closure(operations, resolved_shapes) {
-        let own = shapes_own_params(operations, &target);
+        let own = own_by_shape.get(&target).unwrap_or(&none);
         let shape = match resolved_shapes.get_mut(&target) {
             Some(s) => s,
             None => continue,
@@ -1971,6 +1978,7 @@ fn attach_candidate_entity_links(operations: &[Pending], resolved_shapes: &mut O
     }
 }
 
+#[derive(Clone)]
 pub struct Built {
     pub inventory: Value,
     pub warnings: Vec<String>,
@@ -1989,8 +1997,26 @@ struct Pending {
     error_shapes: Vec<Option<Value>>,
 }
 
-/// Build an inventory from an OpenAPI document.
+/// Build an inventory from an OpenAPI document. Inside
+/// `run_cache::scoped`, a document built before in the run is answered from
+/// that build: lint builds the pinned document twice — once to check the
+/// inventory still rebuilds, once for the shapes a resolved omit names — and
+/// a build is a third of the run.
 pub fn build_inventory(spec: &Value) -> Result<Built, String> {
+    struct Builds;
+    if !crate::run_cache::active() {
+        return build_inventory_uncached(spec);
+    }
+    crate::run_cache::memoized::<Builds, Value, _>(
+        2,
+        // Key order too: the inventory lists operations in the document's.
+        |doc| crate::json::identical(doc, spec),
+        || spec.clone(),
+        || build_inventory_uncached(spec),
+    )
+}
+
+fn build_inventory_uncached(spec: &Value) -> Result<Built, String> {
     let refs = Refs { spec };
     let mut shapes = ShapeSet::new(&refs);
     let mut warnings = Vec::new();
@@ -2508,4 +2534,50 @@ pub fn build_inventory(spec: &Value) -> Result<Built, String> {
         warnings,
         shape_names: shapes.names.clone(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys(built: &Built) -> Vec<String> {
+        crate::json::get_arr(&built.inventory, "operations")
+            .into_iter()
+            .flatten()
+            .filter_map(|o| crate::json::get_str(o, "key").map(str::to_string))
+            .collect()
+    }
+
+    /// The inventory lists operations in the document's order, and a
+    /// `serde_json` map compares equal whatever its key order. Inside a run,
+    /// a document that differs from one built before only in key order is
+    /// built again, not answered with the first one's order.
+    #[test]
+    fn a_run_builds_a_reordered_document_in_its_own_order() {
+        let get = serde_json::json!({ "get": { "responses": { "200": { "description": "ok" } } } });
+        let doc = |first: &str, second: &str| {
+            let mut paths = serde_json::Map::new();
+            paths.insert(first.to_string(), get.clone());
+            paths.insert(second.to_string(), get.clone());
+            serde_json::json!({
+                "openapi": "3.0.0",
+                "info": { "title": "t", "version": "1" },
+                "paths": paths,
+            })
+        };
+        let (ab, ba) = (doc("/a", "/b"), doc("/b", "/a"));
+        assert_eq!(ab, ba, "serde_json's equality ignores key order");
+        let uncached = (
+            keys(&build_inventory(&ab).unwrap()),
+            keys(&build_inventory(&ba).unwrap()),
+        );
+        assert_ne!(uncached.0, uncached.1);
+        let cached = crate::run_cache::scoped(|| {
+            (
+                keys(&build_inventory(&ab).unwrap()),
+                keys(&build_inventory(&ba).unwrap()),
+            )
+        });
+        assert_eq!(cached, uncached);
+    }
 }

@@ -36,6 +36,7 @@ pub mod record_log;
 pub mod refresh;
 pub mod render;
 pub mod request_serialization;
+pub mod run_cache;
 pub mod schemas;
 pub mod scrub;
 pub mod sdl_index;

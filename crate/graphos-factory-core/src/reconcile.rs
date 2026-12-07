@@ -208,7 +208,8 @@ fn argument_names(decl: &str) -> Vec<String> {
 }
 
 fn tag_names(decl: &str) -> Vec<String> {
-    let re = Regex::new(r#"name\s*:\s*"([^"]*)""#).unwrap();
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r#"name\s*:\s*"([^"]*)""#).unwrap());
     directives(decl, "tag")
         .iter()
         .filter_map(|d| re.captures(&d.args).map(|m| m[1].to_string()))
@@ -217,7 +218,10 @@ fn tag_names(decl: &str) -> Vec<String> {
 
 fn connect_of(decl: &str) -> Option<Connect> {
     let d = directives(decl, "connect").into_iter().next()?;
-    let re = Regex::new(&format!(r#"\b({})\s*:\s*"([^"]*)""#, METHODS.join("|"))).unwrap();
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(&format!(r#"\b({})\s*:\s*"([^"]*)""#, METHODS.join("|"))).unwrap()
+    });
     let http = re.captures(&d.args);
     Some(Connect {
         method: http.as_ref().map(|m| m[1].to_string()),
@@ -242,7 +246,7 @@ fn connector_path(uri: &str) -> String {
 /// The string value of `key: "…"` or `key: """…"""` inside raw directive args.
 pub(crate) fn string_arg(args: &str, key: &str) -> Option<String> {
     let code = blank(args);
-    let re = Regex::new(&format!(r"\b{}\s*:", regex::escape(key))).unwrap();
+    let re = crate::graphql::pattern(&format!(r"\b{}\s*:", regex::escape(key)));
     let ab = args.as_bytes();
     for m in re.find_iter(&code) {
         let mut i = m.end();

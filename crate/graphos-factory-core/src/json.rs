@@ -30,7 +30,44 @@ pub fn normalize_numbers(v: &mut Value) {
     }
 }
 
+/// `a == b`, and every object's keys in the same order. `Value`'s own
+/// equality ignores key order, but much of what is built from a document
+/// (an inventory's operations, a schema's fields) follows it.
+pub fn identical(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .zip(y)
+                    .all(|((ka, va), (kb, vb))| ka == kb && identical(va, vb))
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(va, vb)| identical(va, vb))
+        }
+        _ => a == b,
+    }
+}
+
+/// A source document or an inventory, not a fixture or a record: lint parses
+/// the pinned document three times and the inventory five.
+const PARSE_CACHED_FROM: usize = 64 * 1024;
+
+/// Parse JSON text. Inside `run_cache::scoped`, a large document parsed
+/// before in the run is answered from that parse.
 pub fn parse(text: &str) -> Result<Value, String> {
+    struct Parses;
+    if text.len() < PARSE_CACHED_FROM {
+        return parse_text(text);
+    }
+    crate::run_cache::memoized::<Parses, String, _>(
+        4,
+        |t| t == text,
+        || text.to_string(),
+        || parse_text(text),
+    )
+}
+
+fn parse_text(text: &str) -> Result<Value, String> {
     let mut v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     normalize_numbers(&mut v);
     Ok(v)

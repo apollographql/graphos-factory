@@ -27,6 +27,7 @@
 
 use crate::json::{get, get_str, Object};
 use serde_json::Value;
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -907,6 +908,13 @@ pub fn find(
     let source = source_name(sdl);
     // Parsed once, when the first draft needs it.
     let mut parsed: Option<Option<apollo_compiler::Schema>> = None;
+    // Read once, when the first target needs them: the schema's type names,
+    // and each read operation's response items. Neither depends on the
+    // target, and asked per target they were a schema parse and a walk of
+    // every operation each.
+    let types: OnceCell<Vec<String>> = OnceCell::new();
+    type Read<'v> = (&'v Value, &'v str, Vec<(Item, String)>);
+    let reads: OnceCell<Vec<Read>> = OnceCell::new();
     for (type_name, key, keyed_by, type_override, batch) in targets {
         let mut candidates = Vec::new();
         let mut note = None;
@@ -916,24 +924,28 @@ pub fn find(
                 key
             ));
         } else {
-            for op in &ops {
-                let op_key = match get_str(op, "key") {
-                    Some(k) => k,
-                    None => continue,
-                };
-                if !is_read(op, selection_op(selection, op_key)) {
-                    continue;
-                }
-                let envelope = envelope_of(selection, op_key);
+            let reads = reads.get_or_init(|| {
+                ops.iter()
+                    .filter_map(|op| {
+                        let op_key = get_str(op, "key")?;
+                        if !is_read(op, selection_op(selection, op_key)) {
+                            return None;
+                        }
+                        let items = response_items(op, envelope_of(selection, op_key), &shapes);
+                        Some((*op, op_key, items))
+                    })
+                    .collect()
+            });
+            for &(op, op_key, ref items) in reads {
                 let op_path = get_str(op, "path").unwrap_or("");
-                for (item, via) in response_items(op, envelope, &shapes) {
-                    if !same_entity(&item, op_path, &type_name, &key, &shapes) {
+                for (item, via) in items {
+                    if !same_entity(item, op_path, &type_name, &key, &shapes) {
                         continue;
                     }
                     let key_param = key_list_param(op, &key, &type_name, &shapes);
                     let mut problems = Vec::new();
                     if let Some(k) = &key_param {
-                        if let Some(missing) = missing_fields(&item, &type_name, &shapes) {
+                        if let Some(missing) = missing_fields(item, &type_name, &shapes) {
                             problems.push(Problem {
                                 kind: "partial-shape".into(),
                                 detail: format!(
@@ -973,7 +985,7 @@ pub fn find(
                     candidates.push(Candidate {
                         operation: op_key.to_string(),
                         item_shape: item.label(),
-                        via,
+                        via: via.clone(),
                         key_param,
                         problems,
                     });
@@ -996,7 +1008,11 @@ pub fn find(
             Verdict::None
         };
         let has_batch_connector = has_batch(&type_name, type_override.as_deref(), &batch_types);
-        let sdl_type = sdl_type_name(sdl, &type_name, type_override.as_deref());
+        let sdl_type = sdl_type_name(
+            types.get_or_init(|| sdl_types(sdl)),
+            &type_name,
+            type_override.as_deref(),
+        );
         // A draft only for a `batchable` type, against a key-list candidate
         // with no problem; any other verdict gets the reason instead.
         let (draft, draft_note) = match candidates
@@ -1151,16 +1167,16 @@ fn sdl_types(sdl: &str) -> Vec<String> {
 /// `<prefix>_<shape>`, or the selection's `graphql.type_name`. An exact
 /// name wins; among `_<shape>` suffix matches the shortest does, so shape
 /// `Item` is `P_Item`, not `P_Order_Item`.
-fn sdl_type_name(sdl: &str, shape: &str, type_override: Option<&str>) -> Option<String> {
+fn sdl_type_name(types: &[String], shape: &str, type_override: Option<&str>) -> Option<String> {
     let wanted: Vec<&str> = std::iter::once(shape).chain(type_override).collect();
-    let types = sdl_types(sdl);
     if let Some(t) = types.iter().find(|n| wanted.contains(&n.as_str())) {
         return Some(t.clone());
     }
     types
-        .into_iter()
+        .iter()
         .filter(|n| wanted.iter().any(|w| n.ends_with(&format!("_{}", w))))
         .min_by_key(|n| n.len())
+        .cloned()
 }
 
 /// A schema type's fields as a draft selection sees them.

@@ -66,6 +66,7 @@ pub fn load(text: &str, filename: &str) -> Result<Value, String> {
 }
 
 /// A document in the OpenAPI 3 model, with what it was read from.
+#[derive(Clone)]
 pub struct Loaded {
     pub format: Format,
     /// OpenAPI 3, whatever the input was.
@@ -101,7 +102,15 @@ pub fn normalise(doc: Value) -> Result<Loaded, String> {
     }
 }
 
-/// Load and normalise in one step.
+/// Load and normalise in one step. Inside `run_cache::scoped`, a document
+/// read before in the run is answered from that reading: lint reads the
+/// pinned document twice, and a Swagger one is converted each time.
 pub fn read(text: &str, filename: &str) -> Result<Loaded, String> {
-    normalise(load(text, filename)?)
+    struct Reads;
+    crate::run_cache::memoized::<Reads, (String, String), _>(
+        2,
+        |(t, f)| t == text && f == filename,
+        || (text.to_string(), filename.to_string()),
+        || normalise(load(text, filename)?),
+    )
 }
