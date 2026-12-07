@@ -1996,8 +1996,7 @@ fn recorded_choices(args: &[&str]) -> Value {
     let dir = TempDir::new().unwrap();
     let mut argv = vec!["add", "--title", "T"];
     argv.extend_from_slice(args);
-    let (code, stdout, stderr) = decisions_bin(dir.path(), &argv);
-    assert_eq!(code, Some(0), "{}{}", stdout, stderr);
+    assert_eq!(decisions(dir.path(), &argv), 0);
     by_title(&read_doc(dir.path()), "T")["choices"].clone()
 }
 
