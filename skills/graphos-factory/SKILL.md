@@ -234,14 +234,14 @@ GRAPHOS_FACTORY_GRAPH_REF=<graph>@<variant> bash "$GRAPHOS_FACTORY_TARGET_SCRIPT
   straight reading of the sources: every field is checkable against a document, it is
   regenerable at any time (`inventory build .` reads every one the lock names), it is
   **never hand-edited**, and it never governs the schema. Every judgement that changes
-  the schema or the tests — root, field name, envelope, what is exposed of the
-  pagination, tags, exclusions — is in `selection.yaml`, drafted as a hint and confirmed
-  with the user. When an inference is wrong, do not correct the inventory (`lint`:
-  `unacknowledged-inventory-edit`, `inventory-not-rebuildable`): fix the **document** in
-  the pinned working copy and `codify --source`; write an operation the document lacks
-  into a **supplement** (spec-intake); or write the **judgement** into `selection.yaml`
-  and re-run `reconcile`. `codify --key` is for none of these — it records a hand edit
-  to the schema and refuses a span that is in sync.
+  the schema or the tests — root, field name, envelope, pagination, tags, exclusions —
+  is in `selection.yaml`, drafted as a hint and confirmed with the user. When an
+  inference is wrong, do not correct the inventory (`lint`: `unacknowledged-inventory-edit`,
+  `inventory-not-rebuildable`): fix the **document** in the pinned working copy and
+  `codify --source`; write an operation the document lacks into a **supplement**
+  (spec-intake); or write the **judgement** into `selection.yaml` and re-run `reconcile`
+  (`codify --key` records a hand edit to the schema, none of these). If lint reports
+  `inventory-builder-stale`, supplement any operation it says would drop, then rebuild alone, first.
 - **A relationship link is a judgement in `links:`.** The inventory's
   `candidate_entity_link` fact only proposes; `selection draft` writes the
   entry `confirmed: false`, and an unconfirmed draft never governs — no

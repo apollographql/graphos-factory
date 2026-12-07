@@ -1,6 +1,6 @@
 contract_version: 1
 schema: gitea.graphql
-written_at: "2026-11-05T23:37:53.039Z"
+written_at: "2026-12-07T19:40:10.562Z"
 written_by: "graphos-factory 0.11.0"
 spans:
   header: "5b71af0eb465c1eb5df9ff11d3dff3a9a2b287a672776ee16f0eec06733d2d58"
@@ -26,13 +26,13 @@ spans:
   "get:/user": a75472b353c8a87ffcc458bd1e07cf3345af31817bfda00ef3ad8876c4b6af64
   "get:/users/{username}": "213dc30ebcefdfc7d53ebc579f07c4f60fd838478b1ddf2af6d018eaa242b940"
   "post:/repos/{owner}/{repo}/issues": "582ddd9a7d7d812f576eeb001a62c5d678467d88234244dd35af8413cde1d39f"
-inventory: "6fffbae906dbb8237b89a8207e70a6d3a88293053070a541ec5a40d27fa61241"
+inventory: "00add9b6cf73f80e3c25810fb1dd94eb6429507b470d54b207ab9119bec35678"
 sources:
   swagger.json: a876b780af2cab2507d51b186bd724ed72fe22f361a76f1b2650de7d56b1afd8
 provenance:
-  recorded_at: "2026-11-05T23:37:53.108Z"
+  recorded_at: "2026-12-07T19:40:10.620Z"
   skill:
-    revision: e1d5f317ae1ee5d91b0787f04116396dbc3a3112
+    revision: f07dfcabf0879c49fd2bf730c0890c5a2aeca6e8
     dirty: false
     source: "--skill-dir"
   authoring_agent:
@@ -41,7 +41,7 @@ provenance:
   binary:
     name: graphos-factory
     version: "0.11.0"
-    revision: e1d5f317ae1ee5d91b0787f04116396dbc3a3112
+    revision: f07dfcabf0879c49fd2bf730c0890c5a2aeca6e8
     dirty: false
     rustc: "rustc 1.97.1 (8bab26f4f 2026-07-14)"
     target: aarch64-apple-darwin
@@ -59,8 +59,8 @@ provenance:
       sha256: "2111b49d22ce10b0e2b8d13de4897130cf70e6d3024f47692d4587a12d77e540"
       bytes: 1361
     ".factory/inventory.json":
-      sha256: "9761bd91d63af6ff8c95be766934e73e4bd1b879f5c0489f9ce51c00753e60a4"
-      bytes: 1127955
+      sha256: "96b3d8da302f27e2db08b311b3b7cbd75112722a29dfe937f4ed5299663b4cc3"
+      bytes: 1127971
     ".factory/memory.md":
       sha256: d19ec9a7d9c495203a56e0527567f262369ade132f70236efc5484f387438de0
       bytes: 4793

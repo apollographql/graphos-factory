@@ -8,6 +8,11 @@
   "additionalProperties": false,
   "properties": {
     "contract_version": { "const": 1 },
+    "builder": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The builder's output version that built this inventory. A binary with a higher one builds a different inventory from the same inputs: lint reports the inventory as stale, and the commands that change an input refuse until it is rebuilt on its own."
+    },
     "api": {
       "type": "object",
       "required": ["title", "base_urls"],

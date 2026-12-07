@@ -9909,6 +9909,16 @@ fn lint_live(
 /// carries an edit no input records. Shapes are not compared, because
 /// `infer --update-inventory` fills them from samples after the build. A
 /// workspace with no sources lock at all is `lint_sources`'s to report.
+/// The first five keys, and an ellipsis when there are more.
+fn first_keys(v: &[&String]) -> String {
+    let shown: Vec<&str> = v.iter().take(5).map(|s| s.as_str()).collect();
+    format!(
+        "{}{}",
+        shown.join(", "),
+        if v.len() > 5 { ", …" } else { "" }
+    )
+}
+
 fn lint_inventory_rebuild(dir: &Path, inventory: &Value, findings: &mut Findings) {
     const RULE: &str = "inventory-not-rebuildable";
     let file = Some(".factory/inventory.json");
@@ -9946,6 +9956,19 @@ fn lint_inventory_rebuild(dir: &Path, inventory: &Value, findings: &mut Findings
         );
         return;
     }
+    // Rule: inventory-builder-stale. An older builder's inventory differs
+    // from a rebuild by the builder's changes, so comparing fields would
+    // only list those; the catch-up rebuild comes first. The operations no
+    // input declares are still listed: the catch-up would drop them.
+    let stale = crate::inputs::stale_builder(dir, inventory);
+    if let Some(recorded) = stale {
+        findings.warn(
+            "inventory-builder-stale",
+            crate::inputs::stale_builder_message(recorded),
+            file,
+            None,
+        );
+    }
     let built = match crate::inputs::build_workspace(dir, None) {
         Ok((b, _)) => b.inventory,
         Err(e) => {
@@ -9974,6 +9997,21 @@ fn lint_inventory_rebuild(dir: &Path, inventory: &Value, findings: &mut Findings
         .keys()
         .filter(|k| !rebuilt.contains_key(*k))
         .collect();
+    if stale.is_some() {
+        if !unsourced.is_empty() {
+            findings.warn(
+                RULE,
+                format!(
+                    "{} operation(s) no input declares ({}): the catch-up rebuild would drop them, so move them into a supplement first (graphos-factory-core inventory supplement), then rebuild",
+                    unsourced.len(),
+                    first_keys(&unsourced)
+                ),
+                file,
+                None,
+            );
+        }
+        return;
+    }
     let missing: Vec<&String> = rebuilt
         .keys()
         .filter(|k| !current.contains_key(*k))
@@ -10006,14 +10044,7 @@ fn lint_inventory_rebuild(dir: &Path, inventory: &Value, findings: &mut Findings
     if unsourced.is_empty() && missing.is_empty() && differing.is_empty() {
         return;
     }
-    let first = |v: &[&String]| {
-        let shown: Vec<&str> = v.iter().take(5).map(|s| s.as_str()).collect();
-        format!(
-            "{}{}",
-            shown.join(", "),
-            if v.len() > 5 { ", …" } else { "" }
-        )
-    };
+    let first = |v: &[&String]| first_keys(v);
     let mut parts: Vec<String> = Vec::new();
     if !unsourced.is_empty() {
         parts.push(format!(

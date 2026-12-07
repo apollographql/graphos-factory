@@ -72,6 +72,56 @@ pub fn supplement_entries(lock: &Value) -> Vec<Input> {
         .collect()
 }
 
+/// The builder that made a workspace's inventory, when this binary's is
+/// newer: the recorded `builder`, 0 for an inventory built before builders
+/// were recorded. `None` when it is current, and for an inventory no input
+/// builds (written by hand, it has no builder).
+pub fn stale_builder(dir: &Path, inventory: &Value) -> Option<u64> {
+    if workspace_inputs(dir).map(|i| i.is_empty()).unwrap_or(true) {
+        return None;
+    }
+    let recorded = crate::json::get(inventory, "builder")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    (recorded < crate::openapi::BUILDER).then_some(recorded)
+}
+
+/// What a stale builder means and the one fix, for lint and the commands
+/// that change an input.
+pub fn stale_builder_message(recorded: u64) -> String {
+    format!(
+        "inventory.json was built by {} and this binary's builder is {}, so the same inputs now build a different inventory — rebuild it first, on its own: `graphos-factory-core inventory build .`, then `reconcile` and `lock`, accounting for what the newer builder changed, in a commit of its own; a later rebuild for a patch or a supplement then carries only that change",
+        if recorded == 0 {
+            "a builder older than any recorded one".to_string()
+        } else {
+            format!("builder {}", recorded)
+        },
+        crate::openapi::BUILDER
+    )
+}
+
+/// Refuse a command that changes an input while the inventory is stale:
+/// its rebuild would mix the newer builder's changes into its own. The
+/// message goes to stderr; `Some(2)` is the exit code. An unreadable
+/// inventory is the command's own business.
+pub fn refuse_on_stale_builder(dir: &Path, command: &str, pending: Option<&str>) -> Option<i32> {
+    let text = crate::factory_io::read_to_string(dir, ".factory/inventory.json").ok()?;
+    let inventory = crate::json::parse(&text).ok()?;
+    let recorded = stale_builder(dir, &inventory)?;
+    eprintln!(
+        "{}: refused — {}{}",
+        command,
+        stale_builder_message(recorded),
+        pending
+            .map(|p| format!(
+                ". {} is already edited and not yet recorded: set that edit aside (copy the file away and restore it from the last commit), rebuild and commit, then put it back and run this again",
+                p
+            ))
+            .unwrap_or_default()
+    );
+    Some(2)
+}
+
 /// Every input a workspace's inventory is built from: the pinned documents
 /// the lock follows, then the supplements, each in lock order. Empty when
 /// there is no sources lock or it names neither.

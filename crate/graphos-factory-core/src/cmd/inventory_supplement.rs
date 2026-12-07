@@ -584,6 +584,9 @@ pub fn main(argv: &[String]) -> i32 {
         }
     };
     let identical = is_identical(&cmp);
+    // On an inventory an older builder made, the round trip also shows the
+    // newer builder's changes; the catch-up rebuild that follows carries them.
+    let stale = crate::inputs::stale_builder(dir, &inventory);
 
     if !args.has("dry-run") {
         let target = dir.join(&out_rel);
@@ -626,6 +629,10 @@ pub fn main(argv: &[String]) -> i32 {
                 ("uncited", Value::from(uncited)),
                 ("written", Value::Bool(!args.has("dry-run"))),
                 ("identical", Value::Bool(identical)),
+                (
+                    "stale_builder",
+                    stale.map(Value::from).unwrap_or(Value::Null),
+                ),
                 ("difference", cmp),
             ]))
         );
@@ -706,6 +713,9 @@ pub fn main(argv: &[String]) -> i32 {
                 }
             }
             println!("  Each difference is a fact an input should state (edit the supplement, or patch the pinned document: codify --source), a judgement the old inventory carried (selection.yaml), or a value the builder now derives. Settle them before `inventory build` replaces the inventory.");
+            if stale.is_some() {
+                println!("  The inventory was built by an older builder, so these differences include what the newer builder changes: the catch-up rebuild (`graphos-factory-core inventory build .`, in a commit of its own) carries those.");
+            }
         }
     }
     if identical {

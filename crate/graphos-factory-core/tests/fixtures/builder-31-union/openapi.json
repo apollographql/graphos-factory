@@ -1,0 +1,82 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Builder corpus: an OpenAPI 3.1 success/error union",
+    "version": "1",
+    "description": "A 200 that is oneOf a success body and an error body told apart by a const flag, the shape behind one workspace's builder drift. Part of the builder fingerprint's corpus."
+  },
+  "servers": [{ "url": "https://api.example.com" }],
+  "paths": {
+    "/candidate.info": {
+      "post": {
+        "operationId": "candidateInfo",
+        "summary": "One candidate",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": { "id": { "type": "string" } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The candidate, or an error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    { "$ref": "#/components/schemas/CandidateSuccess" },
+                    { "$ref": "#/components/schemas/ErrorResponse" }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Candidate": {
+        "type": "object",
+        "required": ["id", "name"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "email": { "type": ["string", "null"] },
+          "tags": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "CandidateSuccess": {
+        "type": "object",
+        "required": ["success", "results"],
+        "properties": {
+          "success": { "type": "boolean", "const": true },
+          "results": { "$ref": "#/components/schemas/Candidate" }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "required": ["success", "errors"],
+        "properties": {
+          "success": { "type": "boolean", "const": false },
+          "errors": { "type": "array", "items": { "type": "string" } },
+          "errorInfo": {
+            "type": "object",
+            "properties": {
+              "code": { "type": "string" },
+              "message": { "type": "string" },
+              "requestId": { "type": ["string", "null"] }
+            }
+          }
+        }
+      }
+    }
+  }
+}

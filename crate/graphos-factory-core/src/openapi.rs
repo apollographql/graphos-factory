@@ -20,6 +20,15 @@ use regex::Regex;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+/// The builder's output version, recorded in every inventory it builds as
+/// `builder`. Bump it whenever the same inputs build a different inventory
+/// (a new fact on an operation, a shape resolved another way), and record
+/// the new fingerprint (`tests/integration/inventory_builder.rs` says how).
+/// A workspace whose inventory an older builder made is rebuilt on its own,
+/// before any other change, so a later rebuild for a patch carries only the
+/// patch (ADR 0152).
+pub const BUILDER: u64 = 1;
+
 /// Path-item visiting order. Since ADR 0069 this order no longer chooses a
 /// `candidate_entity_link` target: only a canonical GET-by-id operation is one.
 const METHODS: [&str; 8] = [
@@ -2524,6 +2533,7 @@ fn build_inventory_uncached(spec: &Value) -> Result<Built, String> {
 
     let inventory = crate::json::object(vec![
         ("contract_version", Value::from(1)),
+        ("builder", Value::from(BUILDER)),
         ("api", Value::Object(api)),
         ("operations", Value::Array(records)),
         ("shapes", Value::Object(resolved_shapes)),

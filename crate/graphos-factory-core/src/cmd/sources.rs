@@ -799,6 +799,12 @@ fn refresh(argv: &[String]) -> i32 {
         );
         return 2;
     }
+    // A refresh's rebuild must carry only the vendor's new document.
+    if !dry_run {
+        if let Some(code) = crate::inputs::refuse_on_stale_builder(&dir, "sources", None) {
+            return code;
+        }
+    }
     // Moving the vendor baseline is a decision, as it is for `pin --force`:
     // the reason is the decision's text, so it is required and kept to one
     // line for a tidy `resolution.decision` in decisions.json.

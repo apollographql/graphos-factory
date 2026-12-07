@@ -1,5 +1,6 @@
 {
   "contract_version": 1,
+  "builder": 1,
   "api": {
     "title": "Gitea API",
     "version": "{{.SwaggerAppVer}}",

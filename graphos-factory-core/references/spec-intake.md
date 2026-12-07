@@ -201,7 +201,11 @@ working copy in `applied.lock.yaml`. The file at `path` is the working copy:
 the reader reads it, and the agent or the engineer may edit it.
 
 When the spec is wrong in a way that changes the schema, edit the working
-copy and codify the edit:
+copy and codify the edit. If lint reports `inventory-builder-stale`, rebuild
+the inventory first, in a commit of its own, before editing the working copy
+(codify refuses until then), so the rebuild the patch needs carries only the
+patch. When lint also lists operations the rebuild would drop, move them into
+a supplement before that rebuild (it refuses to drop them):
 
 ```bash
 # edit the working copy (openapi.json here), then

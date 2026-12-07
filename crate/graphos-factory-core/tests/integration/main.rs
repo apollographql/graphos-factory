@@ -40,6 +40,7 @@ mod infer;
 mod inference;
 mod init;
 mod inventory;
+mod inventory_builder;
 mod inventory_links;
 mod inventory_supplement;
 mod jsonschema;

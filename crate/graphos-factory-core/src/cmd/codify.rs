@@ -753,6 +753,12 @@ fn codify_source(args: &Args, dir: &Path, rel: &str) -> i32 {
         }
     }
     let dry_run = args.has("dry-run");
+    // The rebuild this patch asks for must carry only the patch.
+    if !dry_run {
+        if let Some(code) = crate::inputs::refuse_on_stale_builder(dir, "codify", Some(rel)) {
+            return code;
+        }
+    }
 
     let lock_text = match crate::factory_io::read_to_string(dir, crate::sources::SOURCES_LOCK) {
         Ok(t) => t,

@@ -390,6 +390,26 @@ from the lock's inputs and compares operations, not shapes (`infer
 A lock that names no document or supplement at all means every operation
 was written by hand.
 
+**The inventory records the builder that made it** (`builder`, a number
+the binary bumps whenever the same inputs build a different inventory).
+When the inventory's is older, or missing, a rebuild would carry what the
+newer builder changed alongside whatever input change prompted it, and the
+two could not be told apart: one workspace's one-schema patch came with 231
+changed shapes. So `lint` reports `inventory-builder-stale` (and skips the
+field comparison, which would only list the builder's changes), and
+`codify --source` and `sources refresh` refuse until the inventory is
+rebuilt on its own: `inventory build .`, then `reconcile` and `lock`,
+accounting for what changed, in a commit of its own. A later rebuild then
+carries only the change that asked for it.
+
+The catch-up changes no input, so an operation it would drop is one no
+input declares, written by hand and perhaps selected. Lint still names
+those (`inventory-not-rebuildable`), and the catch-up `inventory build`
+refuses to drop them (exit 3; `--force` drops them): move them into a
+supplement first. `inventory supplement` is not refused on a stale
+inventory for that reason; its round trip then also shows the builder's
+changes, which the catch-up carries.
+
 Every operation the skill ever saw is accounted for as one of
 `supported`, `unsupported` (with reason), or listed under `unresolved`.
 The same accounting (selected / excluded / unsupported / unresolved) is

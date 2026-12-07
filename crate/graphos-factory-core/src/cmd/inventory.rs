@@ -15,7 +15,7 @@ use crate::inventory::{api_change_line, diff_inventories, expand_shape, shape_na
 use crate::json::{compact, get, get_arr, get_str, pretty};
 use crate::openapi::build_inventory;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_INVENTORY_REL: &str = ".factory/inventory.json";
@@ -166,6 +166,43 @@ fn cmd_build(args: &Args) -> i32 {
         _ => DEFAULT_INVENTORY.to_string(),
     };
     let out = args.get("out").unwrap_or(&default_out);
+    // Replacing an inventory an older builder made: say that this rebuild
+    // carries the newer builder's changes, which belong in a commit alone.
+    let replaced = match (&workspace, out == default_out) {
+        (Some(dir), true) => crate::factory_io::read_to_string(dir, DEFAULT_INVENTORY_REL)
+            .ok()
+            .and_then(|t| crate::json::parse(&t).ok())
+            .and_then(|old| Some((crate::inputs::stale_builder(dir, &old)?, old))),
+        _ => None,
+    };
+    let catch_up = replaced.as_ref().map(|(recorded, _)| *recorded);
+    // A catch-up changes no input, so an operation it would drop is one no
+    // input declares: written by hand, and selected perhaps. It goes into a
+    // supplement first, or the rebuild loses it in silence.
+    if let (Some((_, old)), false) = (&replaced, args.has("force")) {
+        let keys = |v: &Value| -> BTreeSet<String> {
+            get_arr(v, "operations")
+                .into_iter()
+                .flatten()
+                .filter_map(|o| get_str(o, "key").map(str::to_string))
+                .collect()
+        };
+        let kept = keys(&built.inventory);
+        let dropped: Vec<String> = keys(old)
+            .into_iter()
+            .filter(|k| !kept.contains(k))
+            .collect();
+        if !dropped.is_empty() {
+            let shown: Vec<&str> = dropped.iter().take(10).map(String::as_str).collect();
+            eprintln!(
+                "inventory build: refused — this catch-up rebuild would drop {} operation(s) no input declares ({}{}): move them into a supplement first (`graphos-factory-core inventory supplement --provenance docs|probe`), then rebuild. `--force` drops them.",
+                dropped.len(),
+                shown.join(", "),
+                if dropped.len() > 10 { ", …" } else { "" }
+            );
+            return 3;
+        }
+    }
     if out != "-" {
         // Never revert a hand edit in silence. When the file being replaced
         // is a workspace inventory the lock has acknowledged, and it no
@@ -210,6 +247,17 @@ fn cmd_build(args: &Args) -> i32 {
     );
     for w in &built.warnings {
         eprintln!("  warning: {}", w);
+    }
+    if let Some(recorded) = catch_up {
+        eprintln!(
+            "  builder {} -> {}: this rebuild carries what the newer builder changes as well as any input change; reconcile and lock it, and commit it on its own before other work",
+            if recorded == 0 {
+                "(unrecorded)".to_string()
+            } else {
+                recorded.to_string()
+            },
+            crate::openapi::BUILDER
+        );
     }
     0
 }
