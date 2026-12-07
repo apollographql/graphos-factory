@@ -175,13 +175,6 @@ fn decision_ids(dir: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn has_decision(dir: &Path, id: &str) -> bool {
-    if id.starts_with("F-") {
-        return finding_ids(dir).iter().any(|i| i == id);
-    }
-    decision_ids(dir).iter().any(|i| i == id)
-}
-
 /// The decision string of the record with this id (to assert it has no newline).
 fn decision_str(dir: &Path, id: &str) -> String {
     if id.starts_with("F-") {

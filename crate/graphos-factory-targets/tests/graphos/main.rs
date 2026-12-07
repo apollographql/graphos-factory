@@ -77,6 +77,14 @@ fn lint_json(dir: &Path) -> Value {
     serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{}: {} {}", e, stdout, stderr))
 }
 
+/// `lint --json` on the committed pilot, run once per test process: the
+/// pilot is read-only here, so every test that compares against it reads
+/// the same report.
+fn pilot_lint() -> &'static Value {
+    static REPORT: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    REPORT.get_or_init(|| lint_json(&graphos_pilot()))
+}
+
 fn findings<'a>(report: &'a Value, rule: &str) -> Vec<&'a Value> {
     report["findings"]
         .as_array()
@@ -357,8 +365,8 @@ fn the_pilot_lints_clean_against_this_target() {
 /// (the pilot imports `@key` and applies none).
 #[test]
 fn federation_drift_holds_applied_directives_to_the_link() {
+    assert!(findings(pilot_lint(), "federation-drift").is_empty());
     let ws = copy_of(&graphos_pilot());
-    assert!(findings(&lint_json(ws.path()), "federation-drift").is_empty());
     let schema = ws.path().join("gitea.graphql");
     let sdl = std::fs::read_to_string(&schema).unwrap();
     std::fs::write(
@@ -416,50 +424,60 @@ fn federation_drift_holds_tag_to_the_link() {
 }
 
 /// `@inaccessible`, `@listSize` and `@cost` are importable too (`SKILL.md`),
-/// so each applied without its import is one `federation-drift` finding
-/// and imported is none.
+/// so applied without their import they are named by `federation-drift`
+/// and imported they are not. The three are applied on three types of one
+/// copy, so two lints cover them: the one finding names each directive.
 #[test]
 fn federation_drift_holds_the_other_importable_directives_to_the_link() {
-    for (directive, application) in [
-        ("@inaccessible", "type Gitea_User @inaccessible {"),
-        ("@listSize", "type Gitea_User @listSize(assumedSize: 10) {"),
-        ("@cost", "type Gitea_User @cost(weight: 2) {"),
-    ] {
-        let ws = copy_of(&graphos_pilot());
-        let schema = ws.path().join("gitea.graphql");
-        let sdl = std::fs::read_to_string(&schema).unwrap();
-        assert!(!sdl.contains(directive), "{}", sdl);
-        let applied = sdl.replacen("type Gitea_User {", application, 1);
-        assert_ne!(applied, sdl);
-        std::fs::write(&schema, &applied).unwrap();
-        let report = lint_json(ws.path());
-        let drift = findings(&report, "federation-drift");
-        assert_eq!(drift.len(), 1, "{}: {}", directive, report);
-        assert_eq!(
-            drift[0]["message"],
-            format!(
-                "the schema applies {} but the federation @link does not import it",
-                directive
-            ),
-            "{}",
-            report
-        );
-
-        let imported = applied.replacen(
-            "import: [\"@key\"])",
-            &format!("import: [\"@key\", \"{}\"])", directive),
-            1,
-        );
-        assert_ne!(imported, applied);
-        std::fs::write(&schema, imported).unwrap();
-        let report = lint_json(ws.path());
-        assert!(
-            findings(&report, "federation-drift").is_empty(),
-            "{}: {}",
-            directive,
-            report
-        );
+    const DIRECTIVES: [(&str, &str, &str); 3] = [
+        (
+            "@inaccessible",
+            "type Gitea_User {",
+            "type Gitea_User @inaccessible {",
+        ),
+        (
+            "@listSize",
+            "type Gitea_Repository {",
+            "type Gitea_Repository @listSize(assumedSize: 10) {",
+        ),
+        (
+            "@cost",
+            "type Gitea_Issue {",
+            "type Gitea_Issue @cost(weight: 2) {",
+        ),
+    ];
+    let ws = copy_of(&graphos_pilot());
+    let schema = ws.path().join("gitea.graphql");
+    let mut applied = std::fs::read_to_string(&schema).unwrap();
+    for (directive, from, to) in DIRECTIVES {
+        assert!(!applied.contains(directive), "{}", applied);
+        assert_eq!(applied.matches(from).count(), 1, "{}", from);
+        applied = applied.replacen(from, to, 1);
     }
+    std::fs::write(&schema, &applied).unwrap();
+    let report = lint_json(ws.path());
+    let drift = findings(&report, "federation-drift");
+    assert_eq!(drift.len(), 1, "{}", report);
+    assert_eq!(
+        drift[0]["message"],
+        "the schema applies @inaccessible, @listSize, @cost but the federation @link does not import them",
+        "{}",
+        report
+    );
+
+    let imported = applied.replacen(
+        "import: [\"@key\"])",
+        "import: [\"@key\", \"@inaccessible\", \"@listSize\", \"@cost\"])",
+        1,
+    );
+    assert_ne!(imported, applied);
+    std::fs::write(&schema, imported).unwrap();
+    let report = lint_json(ws.path());
+    assert!(
+        findings(&report, "federation-drift").is_empty(),
+        "{}",
+        report
+    );
 }
 
 fn script(dir: &Path, name: &str, body: &str) {
@@ -556,8 +574,10 @@ fn evidence_records_supergraph_check_not_run_under_target_evidence_layers() {
     assert_eq!(row["reason"], "excluded by --only/--skip");
 }
 
+/// `--skip supergraph_check`, and lint too: lint is most of a run's cost
+/// and nothing here reads its row.
 fn evidence_skipping() -> (Option<i32>, Value) {
-    evidence(&["--skip", "supergraph_check"])
+    evidence(&["--skip", "supergraph_check,lint"])
 }
 
 #[test]

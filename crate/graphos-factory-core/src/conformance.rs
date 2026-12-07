@@ -280,7 +280,27 @@ pub fn conform(
 }
 
 /// Turn a path template (`/widgets/{id}`) into a matcher for concrete request paths.
+///
+/// Compiled once per template per thread: `find_operation` asks for every
+/// inventory operation's matcher on every request it places, and lint places
+/// every recorded request, so compiling afresh each time was a third of a
+/// lint run.
 pub fn path_matcher(template: &str) -> Regex {
+    thread_local! {
+        static MATCHERS: std::cell::RefCell<std::collections::HashMap<String, Regex>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    MATCHERS.with(|m| {
+        if let Some(re) = m.borrow().get(template) {
+            return re.clone();
+        }
+        let re = compile_path_matcher(template);
+        m.borrow_mut().insert(template.to_string(), re.clone());
+        re
+    })
+}
+
+fn compile_path_matcher(template: &str) -> Regex {
     let mut pattern = String::from("^");
     let mut rest = template;
     while let Some(open) = rest.find('{') {

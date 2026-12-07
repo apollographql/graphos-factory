@@ -51,7 +51,7 @@ fn workspace(
     }
     write(".factory/selection.yaml", &selection);
     let mut fields = String::new();
-    for (i, p) in op_paths.iter().enumerate() {
+    for i in 0..op_paths.len() {
         match connector_paths.get(i) {
             Some(c) => fields.push_str(&format!(
                 "  widget_co_op{}: String\n    @connect(source: \"widget_co\", http: {{ GET: \"{}\" }}, selection: \"$\")\n",

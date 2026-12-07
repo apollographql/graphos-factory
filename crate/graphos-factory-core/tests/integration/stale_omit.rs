@@ -8,6 +8,7 @@
 //! target's, and live in that target's suite; this file keeps the control
 //! that an entry still in use is not stale, on the public gitea pilot.
 
+use crate::support::copy_dir;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -23,19 +24,6 @@ struct Scratch(PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), &target).unwrap();
-        }
     }
 }
 

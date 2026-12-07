@@ -1,6 +1,7 @@
 //! `source-coverage --check` against a checked-in pilot, read-only, and the
 //! `spans obligations` alias it replaced (ADR 0082).
 
+use crate::support::copy_dir;
 use std::path::Path;
 
 fn check(pilot: &str, op: &str) -> i32 {
@@ -14,19 +15,11 @@ fn check(pilot: &str, op: &str) -> i32 {
     ])
 }
 
-/// gitea `get:/user` had nothing unaccounted but 3 unresolved response rows,
-/// a `->match` the walk did not follow, and `--check` failed closed on them.
-/// The walk now reads `->match` as value translation (ADR 0050), so the rows
-/// are mapped and the check passes. Failing closed on a row that stays
-/// unresolved is pinned in tests/obligations_grammar.rs.
-#[test]
-fn check_passes_once_match_rows_are_read() {
-    assert_eq!(check("gitea", "get:/user"), 0);
-}
-
 /// `spans obligations` is the pre-ADR 0082 spelling. It runs the same check
 /// and gives the same exit code: 0 on a clean operation, 1 on one the
-/// workspace does not have.
+/// workspace does not have. gitea `get:/user` is clean only because the
+/// walk reads `->match` as value translation (ADR 0050); before that its 3
+/// response rows were unresolved and `--check` failed closed on them.
 #[test]
 fn spans_obligations_alias_runs_source_coverage() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -100,19 +93,6 @@ struct Scratch(std::path::PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), &target).unwrap();
-        }
     }
 }
 

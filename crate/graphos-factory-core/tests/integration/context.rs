@@ -55,8 +55,6 @@ fn an_unrecorded_mode_reads_as_generic_and_does_not_block() {
     assert_eq!(report.exit_code("build"), 0);
     assert!(report.live_ready);
     assert!(!dir.path().join(FILE).exists());
-    // Readiness does not require a schema, fixtures, or live credentials.
-    assert!(!dir.path().join("service.graphql").exists());
 }
 
 #[test]
@@ -323,19 +321,30 @@ fn cli_reports_both_phases_and_uses_distinct_exit_codes() {
         assert_eq!(report["live_ready"], false);
         assert_eq!(report["blockers"][0]["id"], "identity");
     }
-    for args in [
-        vec!["context"],
-        vec!["context", "check", "--phase", "typo"],
-        vec!["context", "check", "--phase"],
-    ] {
-        assert_eq!(
-            Command::new(env!("CARGO_BIN_EXE_graphos-factory-bare"))
-                .args(args)
-                .output()
-                .unwrap()
-                .status
-                .code(),
-            Some(1)
+    assert_eq!(
+        Command::new(env!("CARGO_BIN_EXE_graphos-factory-bare"))
+            .arg("context")
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(1)
+    );
+    // On the workspace that just answered 0 and 2, so the refusal is the
+    // phase's.
+    for phase in [vec!["--phase", "typo"], vec!["--phase"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_graphos-factory-bare"))
+            .args(["context", "check", dir.path().to_str().unwrap()])
+            .args(&phase)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{:?}", phase);
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("context: --phase must be build or live"),
+            "{:?}: {}",
+            phase,
+            String::from_utf8_lossy(&output.stderr)
         );
     }
 }

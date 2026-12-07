@@ -6,7 +6,7 @@
 //! `fixtures/foreign/` (the owner's side, `accounts.graphql`, is composed
 //! beside them by hand: the suite runs no rover).
 
-use super::{copy_of, findings, fixture, graphos_pilot, lint_json, run};
+use super::{copy_of, findings, fixture, graphos_pilot, lint_json, pilot_lint, run};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -92,7 +92,7 @@ fn rules(report: &Value) -> BTreeSet<String> {
 
 /// What the edit adds to the pilot's own findings, by rule.
 fn added(report: &Value) -> BTreeSet<String> {
-    let pilot = rules(&lint_json(&graphos_pilot()));
+    let pilot = rules(pilot_lint());
     rules(report).difference(&pilot).cloned().collect()
 }
 
@@ -194,12 +194,7 @@ fn a_declared_stub_lints_as_the_pilot_does() {
     let report = lint_json(ws.path());
     assert_eq!(report["errors"], 0, "{}", report);
     assert!(added(&report).is_empty(), "{}", report);
-    assert_eq!(
-        report["warnings"],
-        lint_json(&graphos_pilot())["warnings"],
-        "{}",
-        report
-    );
+    assert_eq!(report["warnings"], pilot_lint()["warnings"], "{}", report);
 }
 
 /// A stub nothing here references still serves no reference: the warning

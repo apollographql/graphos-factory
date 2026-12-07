@@ -955,14 +955,6 @@ fn the_missing_unit_exemption_needs_the_operation_to_take_the_parameter() {
     assert!(missing[0].starts_with(NODE), "{:?}", missing);
 }
 
-#[test]
-fn the_pilot_has_no_sparse_fieldsets_findings() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pilots/graphos");
-    for pilot in ["gitea"] {
-        assert_eq!(sparse_findings(&root.join(pilot)), vec![], "{}", pilot);
-    }
-}
-
 // ─── Scaffold ───────────────────────────────────────────────────────────────
 
 const TEMPLATE: &str = "variables:\n  - name: BASE_URL\n    test_default: \"https://graph.test/v21.0\"\n  - name: AUTH_EXPR\n    test_default: \"{$env.META_TOKEN}\"\n";

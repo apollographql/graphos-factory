@@ -163,13 +163,6 @@ fn decision_ids(dir: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn has_decision(dir: &Path, id: &str) -> bool {
-    if id.starts_with("F-") {
-        return finding_ids(dir).iter().any(|i| i == id);
-    }
-    decision_ids(dir).iter().any(|i| i == id)
-}
-
 /// A locked workspace with a pretty-printed spec as its working copy.
 fn workspace() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
@@ -275,7 +268,6 @@ fn entry(d: &Path) -> Value {
 fn pin_records_kind_version_and_upstream_without_touching_the_docs_entry() {
     let ws = workspace();
     let d = ws.path();
-    assert!(!rules(d).contains(&"no-applied-lock".to_string()));
     assert_eq!(pin(d), 0);
 
     let text = read(d, ".factory/sources.lock.yaml");
@@ -2458,7 +2450,6 @@ fn every_surface_refuses_an_entry_it_does_not_follow_and_says_why() {
         ])),
         2
     );
-    assert!(!all_prose(d).contains("Source patch"));
     assert_eq!(cmd::lock::main(&args(&[d.to_str().unwrap()])), 0);
     let applied = graphos_factory_core::spans::read_lock(d).unwrap().unwrap();
     assert!(

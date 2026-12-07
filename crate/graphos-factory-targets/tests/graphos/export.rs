@@ -470,9 +470,10 @@ fn help_lists_export_under_the_target() {
 /// through: an IPv4-mapped loopback, `host.docker.internal`.
 #[test]
 fn a_base_url_that_is_not_an_absolute_url_or_is_local_is_refused() {
-    let ws = stamped_copy();
-    let out = tempfile::tempdir().unwrap();
-    let out_s = out.path().to_string_lossy().into_owned();
+    // Each URL's verdict is `check_base_url`'s, unit-tested in the target's
+    // source for all five shapes (no scheme, an IP and port with no scheme,
+    // not a URL, an IPv4-mapped loopback, `host.docker.internal`); the CLI
+    // runs once: the JSON code and the message, from `--base-url`.
     for (url, code) in [
         ("localhost:3000/api", "base-url-invalid"),
         ("127.0.0.1:3000/api", "base-url-invalid"),
@@ -480,38 +481,36 @@ fn a_base_url_that_is_not_an_absolute_url_or_is_local_is_refused() {
         ("http://[::ffff:127.0.0.1]:3000/api/v1", "base-url-local"),
         ("http://host.docker.internal:3000/api/v1", "base-url-local"),
     ] {
-        let (status, stdout, stderr) =
-            export_ok(ws.path(), &["--out", &out_s, "--base-url", url, "--json"]);
-        assert_eq!(status, Some(1), "{}: {}", url, stderr);
-        assert_eq!(
-            serde_json::from_str::<Value>(&stdout).unwrap()["code"],
-            code,
-            "{}: {}",
-            url,
-            stderr
-        );
+        assert_eq!(export::check_base_url(url), Err(code), "{}", url);
     }
-    let (_, _, stderr) = export_ok(
+    let ws = stamped_copy();
+    let out = tempfile::tempdir().unwrap();
+    let out_s = out.path().to_string_lossy().into_owned();
+    let (status, stdout, stderr) = export_ok(
         ws.path(),
-        &["--out", &out_s, "--base-url", "localhost:3000/api"],
+        &[
+            "--out",
+            &out_s,
+            "--base-url",
+            "localhost:3000/api",
+            "--json",
+        ],
+    );
+    assert_eq!(status, Some(1), "{}", stderr);
+    assert_eq!(
+        serde_json::from_str::<Value>(&stdout).unwrap()["code"],
+        "base-url-invalid",
+        "{}",
+        stderr
     );
     assert!(
         stderr.contains("the base URL localhost:3000/api (from --base-url) is not an absolute http or https URL with a host"),
         "{}",
         stderr
     );
-    // From the environment too.
-    let (status, _, stderr) = export_in(
-        ws.path(),
-        &["--out", &out_s],
-        &[("GITEA_BASE_URL", "127.0.0.1:3000/api")],
-    );
-    assert_eq!(status, Some(1), "{}", stderr);
-    assert!(
-        stderr.contains("(from GITEA_BASE_URL) is not an absolute"),
-        "{}",
-        stderr
-    );
+    // The value's source is labelled the same way for every refusal code:
+    // `a_local_base_url_is_refused` runs it from template.yaml and from
+    // GITEA_BASE_URL.
     assert!(!out.path().join("gitea.graphql").exists());
 }
 

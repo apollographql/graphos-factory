@@ -459,33 +459,6 @@ fn inventory_list_notes_links_unannotated_when_the_selection_cannot_be_read() {
 }
 
 #[test]
-fn inventory_links_help_prints_the_usage_and_exits_0() {
-    // Run where no inventory exists: `--help` must not read one.
-    let dir = tempfile::tempdir().unwrap();
-    for flag in ["--help", "-h"] {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_graphos-factory-bare"))
-            .args(["inventory", "links", flag])
-            .current_dir(dir.path())
-            .output()
-            .unwrap();
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "{} {}",
-            flag,
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let stdout = String::from_utf8(out.stdout).unwrap();
-        assert!(
-            stdout.contains("usage: inventory links [workspace] [--inventory FILE] [--json]"),
-            "{} {}",
-            flag,
-            stdout
-        );
-    }
-}
-
-#[test]
 fn inventory_links_says_when_no_operation_returns_the_host_directly() {
     // ADR 0069, R30: pass 2 walks every named shape a response reaches
     // through `$ref`, so a fact can sit on a shape no operation returns

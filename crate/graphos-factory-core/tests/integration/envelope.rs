@@ -36,8 +36,6 @@ fn a_key_that_carries_no_information_is_left_out_of_the_record() {
         "sole_root_property",
         "total_items_property",
         "cursor_root_properties",
-        "envelope",
-        "list",
     ] {
         assert!(
             r.get(absent).is_none(),

@@ -14,6 +14,11 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 const KEY: &str = "service:my-graph:not-a-real-key-0123";
+/// The layer under test alone: the core layers are recorded `not_run`
+/// (excluded by the flag) and cost nothing, and this layer's row is what
+/// a full run records (`evidence_records_supergraph_check_not_run_under_target_evidence_layers`
+/// runs every layer).
+const ONLY: &[&str] = &["--only", "supergraph_check"];
 const REF: &str = "my-graph@current";
 
 fn fixture(name: &str) -> PathBuf {
@@ -73,7 +78,7 @@ fn check_with(
         ("GRAPHOS_FACTORY_GRAPH_REF", REF),
     ];
     env.extend_from_slice(more);
-    let (code, evidence, stdout) = evidence_with(&env, &[]);
+    let (code, evidence, stdout) = evidence_with(&env, ONLY);
     let row = evidence["target_evidence_layers"]["supergraph_check"].clone();
     assert!(
         !evidence.to_string().contains(KEY) && !stdout.contains(KEY),
@@ -92,7 +97,7 @@ fn not_verified(evidence: &Value) -> Vec<(String, String, String)> {
 
 #[test]
 fn no_graph_ref_is_not_run_with_what_to_do() {
-    let (_, evidence, _) = evidence_with(&[("APOLLO_KEY", KEY)], &[]);
+    let (_, evidence, _) = evidence_with(&[("APOLLO_KEY", KEY)], ONLY);
     let row = &evidence["target_evidence_layers"]["supergraph_check"];
     assert_eq!(row["status"], "not_run", "{}", row);
     assert_eq!(row["reason"], NO_GRAPH_REF);
@@ -168,7 +173,7 @@ fn a_switch_value_other_than_auto_is_not_run() {
 
 #[test]
 fn no_key_is_not_run_and_export_lists_it() {
-    let (_, evidence, _) = evidence_with(&[("GRAPHOS_FACTORY_GRAPH_REF", REF)], &[]);
+    let (_, evidence, _) = evidence_with(&[("GRAPHOS_FACTORY_GRAPH_REF", REF)], ONLY);
     let row = &evidence["target_evidence_layers"]["supergraph_check"];
     assert_eq!(row["status"], "not_run", "{}", row);
     assert_eq!(
@@ -256,8 +261,9 @@ fn build_errors_fail_and_export_refuses_naming_them() {
     assert_eq!(row["details"]["build_errors"], 2);
     assert_eq!(row["details"]["rover_error_code"], "E029");
     // Non-gating for evidence: the run exits as it does with the layer
-    // not_run, the core layers deciding.
-    let (baseline, _, _) = evidence_with(&[], &[]);
+    // not_run, the core layers deciding (here all excluded, so 0).
+    let (baseline, _, _) = evidence_with(&[], ONLY);
+    assert_eq!(baseline, Some(0));
     assert_eq!(code, baseline);
 
     // export refuses, naming the errors, on a workspace otherwise passing.
@@ -299,7 +305,16 @@ fn a_failed_operation_check_fails_with_the_failing_change() {
         row["details"]["operations"],
         json!({"status": "FAILED", "checked": 12, "failing_changes": 1})
     );
-    assert!(!export::gate(&evidence).pass);
+    // The core layers are excluded here, so the gate refuses for them too:
+    // what is under test is that this layer is one of its reasons.
+    let reasons = export::gate(&evidence).reasons;
+    assert!(
+        reasons.iter().any(|r| r.starts_with(
+            "supergraph_check: fail (supergraph_check: FAIL — composes with my-graph@current, but checks did not pass"
+        )),
+        "{:?}",
+        reasons
+    );
 }
 
 #[test]
@@ -336,7 +351,7 @@ fn rover_missing_is_skipped() {
             ("APOLLO_KEY", KEY),
             ("GRAPHOS_FACTORY_GRAPH_REF", REF),
         ],
-        &[],
+        ONLY,
     );
     let row = &evidence["target_evidence_layers"]["supergraph_check"];
     assert_eq!(row["status"], "skipped", "{}", row);

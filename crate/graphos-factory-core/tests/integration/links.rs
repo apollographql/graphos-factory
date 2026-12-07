@@ -2181,8 +2181,22 @@ fn an_unpasted_link_whose_target_is_refused_warns_and_is_never_asked_for() {
         "{}",
         found[0].message
     );
-    // The remedy is to decline it, not to give it a host.
-    assert!(lint_rules(dir.path(), "link-no-host").is_empty());
+    // The remedy is to decline it, not to give it a host: with no root field
+    // returning Widget, a sound link draws `link-no-host` and a refused one
+    // draws only `link-target-refused`.
+    let no_widget_root = SDL.replace(
+        "  widget_co_widget(id: ID!): Widget_Co_Widget\n    @connect(source: \"widget_co\", http: { GET: \"/widgets/{$args.id}\" }, selection: \"id name owner_id\")\n",
+        "",
+    );
+    assert_ne!(no_widget_root, SDL);
+    let hostless = workspace(&no_widget_root, SELECTION);
+    assert_eq!(lint_rules(hostless.path(), "link-no-host").len(), 1);
+    let refused_hostless = workspace_with(&no_widget_root, SELECTION, &refused_inventory());
+    assert_eq!(
+        lint_rules(refused_hostless.path(), "link-target-refused").len(),
+        1
+    );
+    assert!(lint_rules(refused_hostless.path(), "link-no-host").is_empty());
     let links = &reconciled_links(dir.path())["links"];
     assert_eq!(
         links["add"],

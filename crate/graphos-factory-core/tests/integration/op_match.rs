@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 fn op(key: &str, path: &str, shape: &str) -> Value {
     json!({"key": key, "operation_id": key, "method": "GET", "path": path, "semantics": "read", "provenance": "spec", "confidence": 1,
         "parameters": [], "request_body": null,
-        "response": {"status": "200", "envelope": null, "shape_ref": format!("#/shapes/{}", shape), "list": false},
+        "response": {"status": "200", "shape_ref": format!("#/shapes/{}", shape)},
         "errors": [], "support": "supported", "support_reason": null})
 }
 

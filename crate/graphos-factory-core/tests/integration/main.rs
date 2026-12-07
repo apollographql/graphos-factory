@@ -70,6 +70,7 @@ mod sources;
 mod spans;
 mod sparse;
 mod stale_omit;
+mod support;
 mod swagger;
 mod target;
 mod unit_layer;

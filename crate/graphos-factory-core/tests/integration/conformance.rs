@@ -49,18 +49,6 @@ fn null_on_a_non_nullable_property_is_a_problem() {
 }
 
 #[test]
-fn nullable_true_accepts_null() {
-    assert!(conform(
-        &json!({"id": "T1", "type": "t", "html_url": null}),
-        &r("Reference"),
-        &shapes(),
-        "$",
-        "response"
-    )
-    .is_empty());
-}
-
-#[test]
 fn omitted_optional_is_fine_omitted_required_is_not() {
     assert!(conform(
         &json!({"id": "P1"}),

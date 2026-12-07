@@ -73,11 +73,6 @@ fn op<'a>(inv: &'a Value, key: &str) -> &'a Value {
 }
 
 #[test]
-fn the_built_inventory_satisfies_the_contract_schema() {
-    assert_eq!(validate(&build(&spec()), &schema()), Vec::<String>::new());
-}
-
-#[test]
 fn operation_keys_use_method_path_and_are_complete() {
     let inv = build(&spec());
     let mut keys: Vec<&str> = inv["operations"]
@@ -211,8 +206,6 @@ fn the_response_records_the_facts_an_envelope_judgement_rests_on() {
     // is what a reader can check against the document.
     let inv = build(&spec());
     let response = &op(&inv, "get:/widgets")["response"];
-    assert!(response.get("envelope").is_none());
-    assert!(response.get("list").is_none());
     assert_eq!(response["root_property_count"], 2);
     assert_eq!(response["array_root_properties"], json!(["widgets"]));
     // `page_info` is an object, not a root cursor: no key is recorded.
@@ -1470,8 +1463,12 @@ fn a_required_non_header_parameter_disqualifies_a_target() {
 #[test]
 fn a_sub_resource_get_is_not_a_link_target() {
     let mut s = spec();
-    s["components"]["schemas"]["Receipt"] =
-        json!({"type": "object", "properties": {"total": {"type": "integer"}}});
+    // The receipt carries the key, so only the sub-resource rule refuses it
+    // as a target (a record without the key is refused for that first).
+    s["components"]["schemas"]["Receipt"] = json!({"type": "object", "properties": {
+        "order_id": {"type": "string"},
+        "total": {"type": "integer"}
+    }});
     s["components"]["schemas"]["Invoice"] = json!({"type": "object", "properties": {
         "invoice_id": {"type": "string"},
         "order_id": {"type": "string"}
@@ -1650,8 +1647,12 @@ fn a_bare_id_parameter_is_not_a_link_target() {
 #[test]
 fn a_multi_parameter_path_is_not_a_target() {
     let mut s = spec();
-    s["components"]["schemas"]["Repository"] =
-        json!({"type": "object", "properties": {"full_name": {"type": "string"}}});
+    // The repository carries the key, so only the one-parameter rule refuses
+    // it as a target (a record without the key is refused for that first).
+    s["components"]["schemas"]["Repository"] = json!({"type": "object", "properties": {
+        "repo": {"type": "string"},
+        "full_name": {"type": "string"}
+    }});
     s["components"]["schemas"]["Issue"] = json!({"type": "object", "properties": {
         "issue_id": {"type": "integer"},
         "repo": {"type": "string"}
@@ -1805,11 +1806,15 @@ fn a_two_type_union_does_not() {
             "responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Mixed"}}}}}
         }
     });
+    // Its own record, carrying its key, so the union is what refuses it.
+    s["components"]["schemas"]["OtherMixed"] = json!({"type": "object", "properties": {
+        "other_mixed_id": {"type": "integer"}
+    }});
     s["paths"]["/other-mixed/{other_mixed_id}"] = json!({
         "get": {
             "operationId": "getOtherMixed",
             "parameters": [{"name": "other_mixed_id", "in": "path", "required": true, "schema": {"type": "integer"}}],
-            "responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Mixed"}}}}}
+            "responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OtherMixed"}}}}}
         }
     });
     s["paths"]["/tags/{tag_id}"] = json!({

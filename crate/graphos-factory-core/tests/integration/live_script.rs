@@ -7,21 +7,9 @@
 //! `0` and `-1` — so an index loop built on it fails here on every platform,
 //! not only on macOS.
 
+use crate::support::copy_dir;
 use std::path::Path;
 use std::process::Command;
-
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), target).unwrap();
-        }
-    }
-}
 
 fn stub(dir: &Path, name: &str, body: &str) {
     let f = dir.join(name);

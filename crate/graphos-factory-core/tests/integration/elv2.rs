@@ -7,6 +7,7 @@
 //! rover untouched, never a flag of their own. rover is a stub on PATH that
 //! records its arguments and the variable it was given.
 
+use crate::support::copy_dir;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -17,19 +18,6 @@ fn executable(path: &Path, body: &str) {
     std::fs::write(path, body).unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), &target).unwrap();
-        }
-    }
 }
 
 struct Env {
@@ -127,9 +115,13 @@ fn assert_instruction(name: &str, err: &str) {
 
 #[test]
 fn every_wrapper_unset_exits_not_run_with_the_instruction_before_rover_composes() {
+    // One workspace for all twelve runs: the gate exits before a wrapper
+    // writes anything, and the rover log is cleared before each run, so each
+    // run's assertion reads only its own calls.
+    let env = Env::new();
     for licence in [None, Some(""), Some("yes")] {
         for name in WRAPPERS {
-            let env = Env::new();
+            let _ = std::fs::remove_file(env.tools.join("rover.calls"));
             let out = env.wrapper(name, licence);
             let err = stderr(&out);
             assert_eq!(

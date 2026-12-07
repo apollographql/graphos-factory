@@ -575,16 +575,17 @@ fn list_open_json_returns_only_open_records() {
         decisions(d, &["resolve", "--id", &id_of(d, "One"), "--note", "done"]),
         0
     );
-    // We only assert the exit code here; the JSON body goes to stdout. Re-read
-    // the file and filter to confirm the open set is what --open would print.
-    let doc = read_doc(d);
-    let open: Vec<&Value> = records(&doc)
+    // What `list --open --json` prints: the open record alone.
+    let (code, stdout, stderr) = decisions_bin(d, &["list", "--open", "--json"]);
+    assert_eq!(code, Some(0), "{}", stderr);
+    let listed: Value = serde_json::from_str(&stdout).unwrap();
+    let ids: Vec<&str> = listed["decisions"]
+        .as_array()
+        .unwrap()
         .iter()
-        .filter(|r| r.get("status").unwrap() == "open")
+        .map(|r| r["id"].as_str().unwrap())
         .collect();
-    assert_eq!(open.len(), 1);
-    assert_eq!(open[0].get("id").unwrap(), id_of(d, "Two").as_str());
-    assert_eq!(decisions(d, &["list", "--open", "--json"]), 0);
+    assert_eq!(ids, vec![id_of(d, "Two").as_str()], "{}", stdout);
 }
 
 #[test]
@@ -980,7 +981,6 @@ fn a_symlinked_decision_log_is_refused_and_its_target_untouched() {
 
     for args in [
         vec!["list"],
-        vec!["show", "D-0001"],
         vec![
             "add",
             "--question",
@@ -990,7 +990,15 @@ fn a_symlinked_decision_log_is_refused_and_its_target_untouched() {
             "--phase",
             "select",
         ],
-        vec!["resolve", "D-0001", "--decision", "clobbered"],
+        // Every argument resolve needs, so it is the log it refuses.
+        vec![
+            "resolve",
+            "--id",
+            "D-0001",
+            "--decision",
+            "clobbered",
+            "--force",
+        ],
         vec!["reopen", "--id", "D-0001"],
     ] {
         let code = decisions(d, &args);
@@ -1007,6 +1015,24 @@ fn a_symlinked_decision_log_is_refused_and_its_target_untouched() {
             .file_type()
             .is_symlink(),
         "the link itself is left alone, not replaced by a regular file"
+    );
+    // The control: the same resolve on a plain copy of the log succeeds, so
+    // the refusal above is the symlink's and not a usage error.
+    std::fs::remove_file(d.join(".factory/decisions.json")).unwrap();
+    std::fs::write(d.join(".factory/decisions.json"), &valid).unwrap();
+    assert_eq!(
+        decisions(
+            d,
+            &[
+                "resolve",
+                "--id",
+                "D-0001",
+                "--decision",
+                "clobbered",
+                "--force"
+            ]
+        ),
+        0
     );
 }
 

@@ -8,23 +8,11 @@
 //! The invocations come from `cmd::COMMANDS` and `help::VERBS`, so a
 //! command or verb added to either is covered here without a new line.
 
+use crate::support::copy_dir;
 use graphos_factory_core::{cmd, help};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), &target).unwrap();
-        }
-    }
-}
 
 /// Every entry under `root`: a file's bytes, a symlink's target, a
 /// directory as an empty marker (so a created empty directory counts).
@@ -60,6 +48,34 @@ fn changed(before: &BTreeMap<PathBuf, Vec<u8>>, after: &BTreeMap<PathBuf, Vec<u8
         .filter(|p| before.get(*p) != after.get(*p))
         .map(|p| p.display().to_string())
         .collect()
+}
+
+/// `tree` without reading a file: each file's length and modification
+/// time. Checked around every one of the hundreds of invocations, it says
+/// which one wrote; the bytes are compared once, around them all.
+fn stamp(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let rel = path.strip_prefix(root).unwrap().to_path_buf();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            if meta.file_type().is_symlink() {
+                let target = std::fs::read_link(&path).unwrap();
+                out.insert(rel, format!("-> {}", target.display()).into_bytes());
+            } else if meta.is_dir() {
+                out.insert(rel, b"<dir>".to_vec());
+                walk(root, &path, out);
+            } else {
+                out.insert(
+                    rel,
+                    format!("{} {:?}", meta.len(), meta.modified().unwrap()).into_bytes(),
+                );
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, root, &mut out);
+    out
 }
 
 fn gitea_copy() -> tempfile::TempDir {
@@ -104,10 +120,10 @@ fn run(cwd: &Path, args: &[String]) -> (Option<i32>, String, String) {
 /// that names the command (and the verb), nothing on stderr, and the
 /// workspace byte-identical.
 fn assert_help(ws: &Path, cwd: &Path, args: &[String]) {
-    let before = tree(ws);
+    let before = stamp(ws);
     let (code, stdout, stderr) = run(cwd, args);
     let label = args.join(" ");
-    let diff = changed(&before, &tree(ws));
+    let diff = changed(&before, &stamp(ws));
     assert!(
         diff.is_empty(),
         "`{}` changed the workspace: {:?}",
@@ -150,6 +166,7 @@ fn assert_help(ws: &Path, cwd: &Path, args: &[String]) {
 #[test]
 fn every_command_and_verb_answers_help_without_touching_the_workspace() {
     let ws = gitea_copy();
+    let bytes = tree(ws.path());
     let mut count = 0;
     for inv in invocations() {
         for flag in ["--help", "-h"] {
@@ -162,6 +179,7 @@ fn every_command_and_verb_answers_help_without_touching_the_workspace() {
     // The core's 28 commands and 29 verbs, each with both spellings; a
     // target's commands are its own suite's.
     assert_eq!(count, 114);
+    assert_eq!(changed(&bytes, &tree(ws.path())), Vec::<String>::new());
 }
 
 /// The flag wins wherever it appears, and with the flags that make a
@@ -211,9 +229,11 @@ fn help_wins_over_every_other_argument_and_position() {
             "--help",
         ]),
     ];
+    let bytes = tree(ws.path());
     for args in cases {
         assert_help(ws.path(), elsewhere.path(), &args);
     }
+    assert_eq!(changed(&bytes, &tree(ws.path())), Vec::<String>::new());
     // Nothing appeared where the commands ran, either.
     assert!(tree(elsewhere.path()).is_empty());
 }

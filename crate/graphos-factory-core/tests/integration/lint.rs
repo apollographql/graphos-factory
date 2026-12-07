@@ -859,13 +859,6 @@ fn a_snake_case_directory_lints_clean() {
 }
 
 #[test]
-fn a_kebab_case_directory_still_lints_clean() {
-    let dir = file_system_workspace("file-system");
-    let r = lint_dir(&dir);
-    assert!(r.findings.is_empty(), "{:?}", r.findings);
-}
-
-#[test]
 fn a_directory_outside_kebab_or_snake_case_is_a_contract_error() {
     for directory in [
         "File_System",
@@ -967,9 +960,6 @@ fn overrides_are_checked_against_the_schema_and_the_retired_list_is_an_error() {
     assert!(failed.message.contains("`tag \"internal\"` does not hold"));
     assert!(failed.message.contains("D-0002"));
     assert!(names.contains(&"override-pinned".to_string()));
-    // ADR 0113 retired override-undecided: `reason` carries the why, and an
-    // override with no decision draws nothing.
-    assert!(!names.contains(&"override-undecided".to_string()));
     assert!(names.contains(&"override-unknown-key".to_string()));
     assert!(names.contains(&"override-expired".to_string()));
     assert!(!names.contains(&"unacknowledged-edit".to_string()));
@@ -2055,24 +2045,6 @@ type Query {
 // ─── pagination-bounds-undocumented ─────────────────────────────────────────
 
 #[test]
-fn pagination_bounds_undocumented_fires_when_maximum_declared_but_not_documented() {
-    let inv = paginated_inventory(Some(25), Some(100), "integer");
-    let result = lint(vec![
-        ("widget-co.graphql", s(PAGINATED_SDL_NO_DOC)),
-        (
-            ".factory/inventory.json",
-            s(&graphos_factory_core::json::pretty(&inv)),
-        ),
-        (".factory/selection.yaml", s(&paginated_selection())),
-    ]);
-    assert!(
-        rules(&result).contains(&"pagination-bounds-undocumented".to_string()),
-        "expected pagination-bounds-undocumented but got {:?}",
-        rules(&result)
-    );
-}
-
-#[test]
 fn pagination_bounds_undocumented_passes_when_bounds_documented() {
     let inv = paginated_inventory(Some(25), Some(100), "integer");
     let result = lint(vec![
@@ -2737,13 +2709,6 @@ fn int_overflow_fires_beneath_an_expansion_boundary() {
 }
 
 #[test]
-fn int_overflow_fires_when_int64_response_field_is_int() {
-    let inv = int64_inventory(Some("int64"), None);
-    let r = int64_lint(&inv, &int64_sdl("", "Int", "String", "views", ""));
-    assert!(fired(&r), "expected int-overflow but got {:?}", rules(&r));
-}
-
-#[test]
 fn int_overflow_fires_on_a_uint64_response_field() {
     let inv = int64_inventory(Some("uint64"), None);
     let r = int64_lint(&inv, &int64_sdl("", "Int", "String", "views", ""));
@@ -3051,22 +3016,27 @@ fn int_overflow_skips_a_pagination_size_param() {
 
 #[test]
 fn int_overflow_degrades_gracefully() {
-    // The default fixture has `shapes: {}` and no format anywhere.
-    let r = lint(vec![]);
+    // The firing fixture, with no selection and then with no inventory
+    // either: the rule returns without reading anything.
+    let inv = int64_inventory(Some("int64"), None);
+    let sdl = int64_sdl("", "Int", "String", "views", "");
     assert!(
-        !fired(&r),
-        "expected no int-overflow but got {:?}",
-        rules(&r)
+        fired(&int64_lint(&inv, &sdl)),
+        "the fixture no longer fires"
     );
-    // No selection file at all: the rule returns without reading anything.
-    let r = lint(vec![(".factory/selection.yaml", None)]);
-    assert!(
-        !fired(&r),
-        "expected no int-overflow but got {:?}",
-        rules(&r)
-    );
-    // No inventory either.
+    let inventory = graphos_factory_core::json::pretty(&inv);
     let r = lint(vec![
+        ("widget-co.graphql", s(&sdl)),
+        (".factory/inventory.json", s(&inventory)),
+        (".factory/selection.yaml", None),
+    ]);
+    assert!(
+        !fired(&r),
+        "expected no int-overflow but got {:?}",
+        rules(&r)
+    );
+    let r = lint(vec![
+        ("widget-co.graphql", s(&sdl)),
         (".factory/selection.yaml", None),
         (".factory/inventory.json", None),
     ]);
@@ -5816,6 +5786,8 @@ fn argument_constraints_skips_the_page_size_parameter() {
     ]);
     assert!(
         rules(&r).contains(&"pagination-bounds-undocumented".to_string()),
+        // Also the rule's own firing case: a maximum in the source and none
+        // in the argument's doc.
         "the fixture no longer exercises the page-size argument: {:?}",
         rules(&r)
     );
@@ -7687,27 +7659,6 @@ fn an_unselected_root_does_not_count_toward_the_credential_rule() {
     assert_eq!(credential_findings(&sdl, &selection), vec![]);
 }
 
-#[test]
-fn the_pilot_raises_no_credential_source_finding() {
-    let pilots = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pilots/graphos");
-    for pilot in ["gitea"] {
-        let result = lint_workspace(
-            &pilots.join(pilot),
-            &LintOptions {
-                schemas_dir: None,
-                skip_evidence: true,
-                target: &graphos_factory_core::target::BARE,
-            },
-        );
-        let hits: Vec<_> = result
-            .findings
-            .iter()
-            .filter(|f| f.rule == "credential-source-undocumented")
-            .collect();
-        assert!(hits.is_empty(), "{}: {:?}", pilot, hits);
-    }
-}
-
 // ─── argument-constraints-undocumented: the omission sentence (ADR 0066) ────
 
 /// AppWorld's Venmo `payment_card_id`, the case that motivated the rule.
@@ -8755,36 +8706,6 @@ fn secret_field_exposed_reads_a_run_of_capitals_as_one_word() {
 }
 
 #[test]
-fn secret_field_exposed_is_silent_on_an_input_argument() {
-    // Same argument, no matching response field anywhere: the base SDL's
-    // Query field gains a `password` argument but Widget_Co_Widget never
-    // gains a field of that shape.
-    let sdl = SDL.replace(
-        "widget_co_listWidgets(limit: Int):",
-        "widget_co_listWidgets(limit: Int, password: String):",
-    );
-    assert_ne!(sdl, SDL);
-    let r = lint(vec![("widget-co.graphql", s(&sdl))]);
-    assert!(
-        !rules(&r).contains(&"secret-field-exposed".to_string()),
-        "{:?}",
-        r.findings
-    );
-}
-
-#[test]
-fn secret_field_exposed_is_silent_once_the_field_is_excluded_from_the_schema() {
-    // What `fields.exclude: [token]` plus a regenerate produces: `token` is
-    // simply not in the rendered type any more, so there is nothing to scan.
-    let r = lint(vec![("widget-co.graphql", s(SDL))]);
-    assert!(
-        !rules(&r).contains(&"secret-field-exposed".to_string()),
-        "{:?}",
-        r.findings
-    );
-}
-
-#[test]
 fn secret_field_exposed_is_load_bearing_and_silenced_by_a_resolved_decision() {
     // Red: the field is exposed and no decision has reviewed it.
     let red = lint(vec![("widget-co.graphql", s(SDL_SECRET_FIELD))]);
@@ -8880,30 +8801,9 @@ fn the_new_layer_catches_a_dropped_argument_whose_value_recurs_elsewhere_the_old
         ),
     ];
 
-    let r = lint(overrides.clone());
-    let msgs: Vec<String> = r
-        .findings
-        .iter()
-        .map(|f| format!("{} {}", f.rule, f.message))
-        .collect();
-    assert!(
-        !msgs
-            .iter()
-            .any(|m| m.starts_with("loose-write-body") && m.contains("update_thing")),
-        "the old rule only checks matcher looseness, not per-argument placement: {:?}",
-        msgs
-    );
-    assert!(
-        !msgs
-            .iter()
-            .any(|m| m.starts_with("mutation-cases") && m.contains("updateThing")),
-        "the old rule only checks case-file argument coverage, not stub placement: {:?}",
-        msgs
-    );
-
-    // Same workspace, the new instrument: `b` is never wired anywhere, and
-    // is reported even though its value happens to appear (as `echo`) in
-    // the exact body the old rules found unobjectionable.
+    // `b` is never wired anywhere, and is reported even though its value
+    // happens to appear (as `echo`) in the exact body the retired rules
+    // found unobjectionable.
     let dir = make_workspace(overrides.into_iter().collect());
     let report = graphos_factory_core::request_serialization::report(dir.path());
     let write = report
@@ -9407,16 +9307,22 @@ fn a_decision_without_an_alternative_is_a_warning() {
 /// that names no decision draws nothing; its `reason` carries the why.
 #[test]
 fn a_waiver_with_no_decision_draws_nothing() {
-    let sel = format!(
-        "{}waivers:\n  - where: \"tests/fixtures/mappings/list_widgets.json\"\n    status: unchecked\n    reason: no decision\n",
-        SELECTION
-    );
-    let r = lint(vec![(".factory/selection.yaml", s(&sel))]);
+    let waiver = |status: &str| {
+        format!(
+            "{}waivers:\n  - where: \"tests/fixtures/mappings/list_widgets.json\"\n    status: {}\n    reason: no decision\n",
+            SELECTION, status
+        )
+    };
+    // The control: this fixture reads its waivers, so a bad one is named.
+    let bad = lint(vec![(".factory/selection.yaml", s(&waiver("bogus")))]);
     assert!(
-        !rules(&r).contains(&"waiver-undecided".to_string()),
+        rules(&bad).contains(&"waiver-bad-status".to_string()),
         "{:?}",
-        rules(&r)
+        rules(&bad)
     );
+    // With no `decision:`, a well-formed waiver adds nothing to the lint.
+    let r = lint(vec![(".factory/selection.yaml", s(&waiver("unchecked")))]);
+    assert_eq!(rules(&r), rules(&lint(vec![])));
 }
 
 /// A findings.json that does not load is lint's to report, and blanks

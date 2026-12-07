@@ -229,8 +229,6 @@ fn gitea_corpus_semantics_envelopes_and_pagination() {
     let search = op(&inv, "get:/repos/search");
     assert_eq!(search["response"]["root_property_count"], 2);
     assert_eq!(search["response"]["array_root_properties"], json!(["data"]));
-    assert!(search["response"].get("envelope").is_none());
-    assert!(search["response"].get("list").is_none());
     // `{ ok, data[] }` — one array beside one status flag: a wrapper.
     assert_eq!(suggest(search), Some("data".to_string()));
     assert!(graphos_factory_core::envelope::is_list(

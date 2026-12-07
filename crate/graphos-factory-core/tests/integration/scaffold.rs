@@ -1,5 +1,6 @@
 //! `graphos-factory-core scaffold`: a case, a stub and a unit entry per selected
 //! operation, built from the schema's connector and the inventory shapes.
+use crate::support::copy_pilot_without_tests;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -1385,26 +1386,6 @@ fn a_non_json_response_body_gets_a_bodiless_stub_and_no_unit_entry() {
 // caller (render_selection) renders an invalid GraphQL selection for an
 // opaque, childless node aliasing an object-typed field. ───────────────
 
-fn copy_pilot_without_tests(from: &Path, to: &Path) {
-    fn copy(from: &Path, to: &Path) {
-        std::fs::create_dir_all(to).unwrap();
-        for e in std::fs::read_dir(from).unwrap() {
-            let e = e.unwrap();
-            let name = e.file_name();
-            let n = name.to_string_lossy();
-            if n == "tests" || n == "evidence" {
-                continue;
-            }
-            if e.file_type().unwrap().is_dir() {
-                copy(&e.path(), &to.join(&name));
-            } else {
-                std::fs::copy(e.path(), to.join(&name)).unwrap();
-            }
-        }
-    }
-    copy(from, to);
-}
-
 /// Runs `scaffold --json` and parses stdout, capturing it the way the
 /// existing `scaffold()` helper (which only returns the exit code) does
 /// not -- needed here to read the `invalid` list.
@@ -2544,7 +2525,6 @@ fn a_required_typed_body_argument_kept_in_a_unit_entry_warns_that_validate_fails
         "{:?}",
         notes
     );
-    assert!(!notes.iter().any(|n| n.contains("waive it")), "{:?}", notes);
 }
 
 /// ADR 0051 lever 8. rover drops a list $args and stringifies a scalar, so a
@@ -2606,7 +2586,6 @@ fn a_unit_entry_whose_body_would_fail_validate_is_not_written_and_force_removes_
         "{:?}",
         notes
     );
-    assert!(!notes.iter().any(|n| n.contains("waive it")), "{:?}", notes);
     assert_eq!(scaffold(d, &["--op", "post:/counts", "--force"]), 0);
     let suite =
         graphos_factory_core::yaml::parse(&read(d, "tests/widget-co.connector.yaml")).unwrap();
@@ -3147,24 +3126,7 @@ fn deepen_reaches_a_field_the_base_example_cuts_inside_the_resolved_success_bran
     assert!(body.get("message").is_none(), "{}", body);
 }
 
-#[test]
-fn an_ambiguous_union_with_no_judgement_falls_back_to_json_and_the_finding_is_open() {
-    let dir = shape_workspace(false, SHAPE_SELECTION_BASE);
-    let d = dir.path();
-    assert_eq!(scaffold(d, &["--op", "get:/bulk"]), 0);
-    let stub = read_json(d, "tests/fixtures/mappings/bulk.json");
-    assert_eq!(stub["response"]["jsonBody"], json!({}), "{}", stub);
-    let notes = notes_for(d, "get:/bulk");
-    assert!(
-        notes
-            .iter()
-            .any(|n| n.contains("two-branch success/error union") && n.contains("referenced_shape")),
-        "{:?}",
-        notes
-    );
-}
-
-/// The three-part proof (plan item 6, "Done when"): (a) covered above --
+/// The three-part proof (plan item 6, "Done when"): (a) covered elsewhere --
 /// `inventory build` writes no fact for the ambiguous union; (b) and (c)
 /// here -- with no judgement, scaffold falls back to JSON and the finding
 /// is open; once a selection judgement picks the branch, scaffold types
@@ -3181,9 +3143,13 @@ fn a_selection_judgement_resolves_the_ambiguous_union_without_ever_touching_inve
     let before_stub = read_json(d, "tests/fixtures/mappings/bulk.json");
     assert_eq!(before_stub["response"]["jsonBody"], json!({}));
     let before_notes = notes_for(d, "get:/bulk");
-    assert!(before_notes
-        .iter()
-        .any(|n| n.contains("two-branch success/error union")));
+    assert!(
+        before_notes
+            .iter()
+            .any(|n| n.contains("two-branch success/error union") && n.contains("referenced_shape")),
+        "{:?}",
+        before_notes
+    );
 
     // The reviewed judgement: recorded in selection.yaml only.
     let judged_selection = concat!(

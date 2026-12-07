@@ -3,6 +3,7 @@
 //! .factory/evidence/latest.json — statuses, per-operation results, live
 //! exclusions — and that the file satisfies its schema.
 
+use crate::support::copy_dir;
 use graphos_factory_core::cmd;
 use graphos_factory_core::jsonschema::validate;
 use graphos_factory_core::schemas;
@@ -83,6 +84,22 @@ fn run(ws: &Path, scripts: &Path, skip: &str) -> (i32, Value) {
         argv.push("--skip".into());
         argv.push(skip.into());
     }
+    let code = cmd::evidence::main(&argv);
+    let text = std::fs::read_to_string(ws.join(".factory/evidence/latest.json")).unwrap();
+    (code, graphos_factory_core::json::parse(&text).unwrap())
+}
+
+/// `run` with `--only`. In-process, conformance, lint and json_accounting
+/// run `current_exe()`, which here is this test binary and not the product:
+/// a run that reads none of those three leaves them out with this.
+fn run_only(ws: &Path, scripts: &Path, only: &str) -> (i32, Value) {
+    let argv = vec![
+        ws.to_str().unwrap().to_string(),
+        "--scripts".to_string(),
+        scripts.to_str().unwrap().to_string(),
+        "--only".to_string(),
+        only.to_string(),
+    ];
     let code = cmd::evidence::main(&argv);
     let text = std::fs::read_to_string(ws.join(".factory/evidence/latest.json")).unwrap();
     (code, graphos_factory_core::json::parse(&text).unwrap())
@@ -329,10 +346,10 @@ fn the_commit_label_is_clean_on_a_clean_tree_and_dirty_on_a_tracked_edit() {
     git(ws.path(), &["add", "-A"]);
     git(ws.path(), &["commit", "-q", "-m", "init"]);
 
-    let (_, first) = run(ws.path(), scripts.path(), "live");
+    let (_, first) = run_only(ws.path(), scripts.path(), "compose");
     let label = first["commit"].as_str().unwrap().to_string();
     assert!(!label.ends_with("-dirty"), "clean tree labelled {}", label);
-    let (_, second) = run(ws.path(), scripts.path(), "live");
+    let (_, second) = run_only(ws.path(), scripts.path(), "compose");
     assert_eq!(
         second["commit"], label,
         "a previous run's logs made it dirty"
@@ -341,7 +358,7 @@ fn the_commit_label_is_clean_on_a_clean_tree_and_dirty_on_a_tracked_edit() {
     let schema = ws.path().join("widget-co.graphql");
     let text = std::fs::read_to_string(&schema).unwrap();
     std::fs::write(&schema, format!("{}\n# edited\n", text)).unwrap();
-    let (_, edited) = run(ws.path(), scripts.path(), "live");
+    let (_, edited) = run_only(ws.path(), scripts.path(), "compose");
     assert_eq!(edited["commit"], format!("{}-dirty", label));
 }
 
@@ -452,13 +469,12 @@ fn the_write_body_proof_layer_runs_same_run_and_attaches_case_proofs_to_e2e() {
         "echo 'PASS: list_widgets'; echo 'PASS: widget'; echo 'PASS: create_widget'; echo 'e2e: 3 passed, 0 failed'; exit 0",
     );
 
-    // conformance/lint fail independently in this deliberately minimal
-    // fixture (no full inventory shapes); the overall run's exit code is not
+    // The two layers under test, run together: the run's exit code is not
     // under test here. `createWidget`'s only argument is optional, so
     // mutation-cases' required-only/omission/null obligations still fail
     // too -- this fixture proves the wiring (same-run status/log + case
     // attribution), not full coverage of every obligation.
-    let (_, ev) = run(d, scripts.path(), "live");
+    let (_, ev) = run_only(d, scripts.path(), "e2e,serialization");
 
     let wbp = &ev["layers"]["write_body_proof"];
     assert_ne!(wbp["status"], "not_run", "{:#?}", wbp);
@@ -496,7 +512,7 @@ fn a_case_with_no_e2e_log_line_reports_unproven_not_a_silent_pass() {
     );
     // e2e.sh's canned log is left as-is: no PASS/FAIL line names create_widget.
 
-    let (_, ev) = run(d, scripts.path(), "live");
+    let (_, ev) = run_only(d, scripts.path(), "e2e,serialization");
     let wbp = &ev["layers"]["write_body_proof"];
     assert_eq!(wbp["status"], "fail", "{:#?}", wbp);
     assert_eq!(wbp["failed"], 1, "{:#?}", wbp);
@@ -561,7 +577,7 @@ fn the_schema_validates_case_proofs_alongside_the_untouched_integer_cases() {
 }
 
 #[test]
-fn the_zero_case_check_still_fires_with_no_case_proofs_present() {
+fn the_schema_accepts_a_zero_case_unit_layer_with_no_case_proofs() {
     let ev = minimal_evidence(json!({
         "compose": {"status": "pass"},
         "connector_unit": {"status": "not_run", "reason": "no runnable cases", "cases": 0},
@@ -574,12 +590,6 @@ fn the_zero_case_check_still_fires_with_no_case_proofs_present() {
     // field is additive, never required for the old zero-case shape to
     // keep validating.
     validate_ok(&ev);
-    assert_eq!(ev["layers"]["connector_unit"]["cases"], 0);
-    assert!(ev["layers"]["connector_unit"]
-        .as_object()
-        .unwrap()
-        .get("case_proofs")
-        .is_none());
 }
 
 /// ADR 0106: lint's `link-null-untested` and `link-live-unaccounted`, and a
@@ -712,7 +722,7 @@ fn an_unproven_e2e_case_counts_as_a_case_and_leaves_its_operation_unchecked() {
         "e2e.sh",
         "echo 'PASS: list_widgets'; echo 'UNPROVEN: widget_404 — its stub answered 404, and widget_co_widget documents 403,404'; echo 'PASS: widget'; echo 'e2e: 2 passed, 0 failed, 1 unproven'; exit 0",
     );
-    let (code, ev) = run(ws.path(), scripts.path(), "conformance,lint");
+    let (code, ev) = run_only(ws.path(), scripts.path(), "e2e");
     assert_eq!(code, 0);
     assert_eq!(
         validate(&ev, &schemas::load("evidence.schema.json", None).unwrap()),
@@ -1170,19 +1180,6 @@ fn the_pilot_run_has_the_count_line_and_no_not_validated_line() {
     );
 }
 
-fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_tree(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), &target).unwrap();
-        }
-    }
-}
-
 fn files_under(root: &Path, rel: &str, out: &mut Vec<String>) {
     for entry in std::fs::read_dir(root.join(rel)).unwrap() {
         let entry = entry.unwrap();
@@ -1202,7 +1199,7 @@ fn files_under(root: &Path, rel: &str, out: &mut Vec<String>) {
 fn pilot_inputs_run(edit: impl FnOnce(&Path)) -> (tempfile::TempDir, String, Value) {
     let pilot = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pilots/graphos/gitea");
     let ws = tempfile::tempdir().unwrap();
-    copy_tree(&pilot, ws.path());
+    copy_dir(&pilot, ws.path());
     edit(ws.path());
     let scripts = tempfile::tempdir().unwrap();
     script(scripts.path(), "compose.sh", "echo 'compose: pass'; exit 0");

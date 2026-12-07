@@ -87,10 +87,6 @@ fn decision_ids(dir: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn has_decision(dir: &Path, id: &str) -> bool {
-    decision_ids(dir).iter().any(|i| i == id)
-}
-
 fn codify(dir: &Path, args: &[&str]) -> i32 {
     let mut argv: Vec<String> = vec![dir.to_string_lossy().to_string()];
     argv.extend(args.iter().map(|a| a.to_string()));
@@ -732,15 +728,18 @@ fn waive_by_operation_and_dry_run() {
 }
 
 /// `--key` codifies a *hand edit*. A span that still hashes to what the lock
-/// recorded is not one, and the decision codify would append ("the engineer
+/// recorded is not one, and the override codify would write ("the engineer
 /// edited … by hand; reconcile reported it") would be a false record —
 /// which is how a correction to an inference got written up as an edit
-/// before ADR 0018.
+/// before ADR 0018. codify writes no decision on any path (ADR 0113 §3), so
+/// the two files it does write, selection.yaml and the applied lock, are
+/// the ones a refusal must leave alone.
 #[test]
 fn codify_key_refuses_a_span_that_is_in_sync_with_the_lock() {
     let dir = workspace(SDL, SDL, SELECTION);
     let d = dir.path();
     let before = read(d, ".factory/selection.yaml");
+    let before_lock = read(d, ".factory/applied.lock.yaml");
     assert_eq!(
         codify(
             d,
@@ -760,7 +759,11 @@ fn codify_key_refuses_a_span_that_is_in_sync_with_the_lock() {
         before,
         "nothing is written when codify refuses"
     );
-    assert!(!has_decision(d, "D-0003"));
+    assert_eq!(
+        read(d, ".factory/applied.lock.yaml"),
+        before_lock,
+        "the lock is not refreshed when codify refuses"
+    );
 
     // The one exception: an override already exists for the key, so the
     // engineer is amending its reason or its assertions, not recording a

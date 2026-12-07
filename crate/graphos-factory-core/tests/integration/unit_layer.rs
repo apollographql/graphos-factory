@@ -6,22 +6,10 @@
 //! the way the real one does, so what is under test is the wrapper's reading
 //! of that listing and evidence's recording of it.
 
+use crate::support::copy_dir;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), &target).unwrap();
-        }
-    }
-}
 
 fn executable(path: &Path, body: &str) {
     std::fs::write(path, body).unwrap();
@@ -174,22 +162,7 @@ fn evidence(env: &Env) -> Value {
 }
 
 #[test]
-fn a_suite_with_zero_cases_is_not_run_with_its_header_reason() {
-    let env = setup(Suite::Text(EMPTY_SUITE));
-    let (code, out) = unit(&env, &[]);
-    assert_eq!(code, 3, "{}", out);
-    assert!(
-        out.contains(
-            "unit: no runnable cases: gitea.connector.yaml: Deliberately empty (D-0099). (not_run)"
-        ),
-        "{}",
-        out
-    );
-    assert!(!out.contains("unit: pass"), "{}", out);
-}
-
-#[test]
-fn an_empty_suite_whose_header_cites_no_decision_fails() {
+fn an_empty_suite_whose_header_cites_no_decision_fails_and_evidence_says_why() {
     // No header at all: the fallback text is not a reason the gate can take.
     let body = EMPTY_SUITE.split_once("config:").unwrap().1;
     let env = setup(Suite::Text(&format!("config:{}", body)));
@@ -201,6 +174,15 @@ fn an_empty_suite_whose_header_cites_no_decision_fails() {
         out
     );
     assert!(!out.contains("no runnable cases"), "{}", out);
+    // evidence records the layer failed, with unit.sh's line as the reason.
+    let layer = &evidence(&env)["layers"]["connector_unit"];
+    assert_eq!(layer["status"], "fail", "{}", layer);
+    assert_eq!(
+        layer["reason"],
+        "unit: FAIL — gitea.connector.yaml has no cases and its header's first sentence cites no decision (D-0019 or D-k7m2qx): the suite header gives no reason",
+        "{}",
+        layer
+    );
 
     // A header that says nothing about why the suite is empty: the pilots'
     // own opening sentence, with no decision in it.
@@ -481,15 +463,10 @@ fn a_suite_rover_and_unit_sh_do_not_both_account_for_fails() {
 
 /// A suite with cases that does not supply a `$config` variable the
 /// rendered schema reads fails before rover runs, naming the suite, the
-/// variable and the key path; one that supplies them prints nothing about
-/// it.
+/// variable and the key path. (One that supplies them prints nothing about
+/// it: `a_suite_with_cases_still_passes_and_a_missing_suite_still_fails`.)
 #[test]
 fn a_suite_missing_a_config_variable_fails_naming_it() {
-    let env = setup(Suite::Pilot);
-    let (code, out) = unit(&env, &[]);
-    assert_eq!(code, 0, "{}", out);
-    assert!(!out.contains("$config"), "{}", out);
-
     let suite = pilot_suite().replace("        GITEA_TOKEN: test-token\n", "        OTHER: x\n");
     assert_ne!(suite, pilot_suite());
     let env = setup(Suite::Text(&suite));
@@ -557,6 +534,7 @@ fn a_suite_with_cases_still_passes_and_a_missing_suite_still_fails() {
     assert_eq!(code, 0, "{}", out);
     assert!(out.contains("unit: pass"), "{}", out);
     assert!(!out.contains("empty beside"), "{}", out);
+    assert!(!out.contains("$config"), "{}", out);
 
     let env = setup(Suite::Missing);
     let (code, out) = unit(&env, &[]);
@@ -565,8 +543,18 @@ fn a_suite_with_cases_still_passes_and_a_missing_suite_still_fails() {
 }
 
 #[test]
-fn evidence_records_a_zero_case_unit_layer_as_not_run_and_every_operation_n_a() {
+fn a_zero_case_suite_is_not_run_with_its_header_reason_and_every_operation_n_a() {
     let env = setup(Suite::Text(EMPTY_SUITE));
+    let (code, out) = unit(&env, &[]);
+    assert_eq!(code, 3, "{}", out);
+    assert!(
+        out.contains(
+            "unit: no runnable cases: gitea.connector.yaml: Deliberately empty (D-0099). (not_run)"
+        ),
+        "{}",
+        out
+    );
+    assert!(!out.contains("unit: pass"), "{}", out);
     let evidence = evidence(&env);
     let layer = &evidence["layers"]["connector_unit"];
     assert_eq!(layer["status"], "not_run", "{}", layer);
@@ -585,21 +573,6 @@ fn evidence_records_a_zero_case_unit_layer_as_not_run_and_every_operation_n_a() 
     for (key, op) in ops {
         assert_eq!(op["unit"], "n/a", "{}: {}", key, op);
     }
-}
-
-#[test]
-fn evidence_names_why_the_unit_layer_failed() {
-    let body = EMPTY_SUITE.split_once("config:").unwrap().1;
-    let env = setup(Suite::Text(&format!("config:{}", body)));
-    let evidence = evidence(&env);
-    let layer = &evidence["layers"]["connector_unit"];
-    assert_eq!(layer["status"], "fail", "{}", layer);
-    assert_eq!(
-        layer["reason"],
-        "unit: FAIL — gitea.connector.yaml has no cases and its header's first sentence cites no decision (D-0019 or D-k7m2qx): the suite header gives no reason",
-        "{}",
-        layer
-    );
 }
 
 /// A declared mapping problem the connector does not raise is a failed case

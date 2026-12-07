@@ -156,17 +156,34 @@ fn symlink_inputs_and_factory_directory_are_rejected() {
 
 #[test]
 fn cli_rejects_misspelled_missing_and_duplicate_flags() {
-    for args in [
-        vec!["--expect-input"],
-        vec!["--expect-inpt", "bad"],
-        vec!["--expect-input", "a", "--expect-input", "b"],
+    // On a workspace review would read, so each refusal is the flag's.
+    let dir = fixture();
+    let ws = dir.path().to_str().unwrap();
+    for (args, code, says) in [
+        (
+            vec!["--expect-input"],
+            1,
+            "selection review: --expect-input needs a value",
+        ),
+        (
+            vec!["--expect-inpt", "bad"],
+            2,
+            "selection review: unknown flag \"--expect-inpt\"",
+        ),
+        (
+            vec!["--expect-input", "a", "--expect-input", "b"],
+            1,
+            "selection review: unknown or repeated flag --expect-input",
+        ),
     ] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_graphos-factory-bare"))
-            .args(["selection", "review"])
-            .args(args)
+            .args(["selection", "review", ws])
+            .args(&args)
             .output()
             .unwrap();
-        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(code), "{:?}: {}", args, stderr);
+        assert!(stderr.contains(says), "{:?}: {}", args, stderr);
         assert!(output.stdout.is_empty());
     }
 }

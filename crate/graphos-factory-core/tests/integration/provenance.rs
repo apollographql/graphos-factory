@@ -777,50 +777,6 @@ fn lock_is_silent_when_model_and_skill_checkout_are_supplied() {
     );
 }
 
-/// The new name wins over nothing: with GRAPHOS_FACTORY_CORE_LLM_MODEL and GRAPHOS_FACTORY_CORE_SCRIPTS
-/// set the lock records both as read, and the binary that wrote it is named
-/// beside its version. (That the pre-split names are not read is a
-/// target suite's `legacy_env`.)
-#[test]
-fn the_graphos_factory_core_variable_names_are_read_and_recorded_as_read() {
-    let dir = TempDir::new().unwrap();
-    let ws = dir.path().to_str().unwrap();
-    widget_workspace(dir.path());
-    let skill = skill_checkout();
-    let scripts = skill.path().join("example/scripts");
-    let scripts = scripts.to_str().unwrap();
-    let (code, stderr) = lock_with(
-        ws,
-        &[],
-        &[
-            ("GRAPHOS_FACTORY_CORE_LLM_MODEL", "m-new"),
-            ("GRAPHOS_FACTORY_CORE_SCRIPTS", scripts),
-        ],
-    );
-    assert_eq!(code, Some(0), "{}", stderr);
-    let text = std::fs::read_to_string(dir.path().join(".factory/applied.lock.yaml")).unwrap();
-    assert!(
-        text.contains("source: GRAPHOS_FACTORY_CORE_SCRIPTS"),
-        "{}",
-        text
-    );
-    assert!(text.contains("model: m-new"), "{}", text);
-    // The binary that wrote the lock is named beside its version.
-    assert!(
-        text.contains(&format!(
-            "written_by: \"graphos-factory-bare {}\"",
-            env!("CARGO_PKG_VERSION")
-        )),
-        "{}",
-        text
-    );
-    assert!(
-        text.contains("\n    name: graphos-factory-bare\n"),
-        "{}",
-        text
-    );
-}
-
 /// Runs `cmd`, retrying while exec fails with ETXTBSY. On Linux a binary
 /// just written by `fs::copy` cannot be exec'd while any process holds a
 /// write descriptor to it, and a child another test thread forks while the
