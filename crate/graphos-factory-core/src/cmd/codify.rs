@@ -1128,6 +1128,14 @@ fn codify_waive(args: &Args, dir: &Path, target: &str) -> i32 {
     use crate::waivers::{normalize_where, to_value, Waiver, STATUSES};
     let status = match args.get("status") {
         Some(s) if STATUSES.contains(&s) => s.to_string(),
+        // A fail is a judgement, not a gap: the body contradicts the shape
+        // the pinned document gives. One of them is wrong, and a waiver
+        // would leave a stale document wrong for every other reader.
+        Some("fail") => {
+            return usage(
+                "a fail is not waivable: the body contradicts the shape the pinned document gives, so one of them is wrong — if the body is wrong, fix the fixture's case; if the vendor's documentation or a live response shows the document is wrong (a failure body it does not describe, say), correct the pinned working copy and record it with `codify --source PATH --reason R`, which makes the inventory describe the body (spec-intake.md § Pinned specs and patches)",
+            )
+        }
         Some(s) => {
             return usage(&format!(
                 "--status must be one of {} (which result you accept), got {:?}",

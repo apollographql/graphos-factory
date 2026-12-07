@@ -409,6 +409,7 @@ fn splice_failure(
     lines: &mut Vec<String>,
     selection: &Value,
     inventory: &Value,
+    sdl: Option<&str>,
     force: bool,
 ) -> Result<FailurePlan, &'static str> {
     let existing = get(selection, "defaults").and_then(|d| get(d, "failure"));
@@ -421,7 +422,7 @@ fn splice_failure(
         }
     }
     let evidence = crate::failure_model::spec_evidence(selection, inventory);
-    let (body, model, why): (Vec<String>, String, String) = match &evidence.flag {
+    let (mut body, mut model, mut why): (Vec<String>, String, String) = match &evidence.flag {
         Some((path, v)) => (
             vec![
                 "signal: body-flag".to_string(),
@@ -440,6 +441,44 @@ fn splice_failure(
             "the source document states no body signal; read the vendor's error documentation before confirming".to_string(),
         ),
     };
+    // Where the vendor's message is: what the document requires of the
+    // failure body, else what the @source's errors block already reads.
+    let message: Vec<String> = match &evidence.message {
+        Some(m) => {
+            why.push_str(&format!(
+                "; its failure body requires the string {} for {} of them",
+                m, evidence.messaged
+            ));
+            vec![m.clone()]
+        }
+        None => {
+            let read = sdl
+                .map(crate::lint::source_message_paths)
+                .unwrap_or_default();
+            if !read.is_empty() {
+                why.push_str("; the message paths are the ones the @source errors block reads");
+            }
+            read
+        }
+    };
+    let quoted = |p: &String| {
+        if p.starts_with('[') {
+            format!("\"{}\"", p)
+        } else {
+            p.clone()
+        }
+    };
+    match message.as_slice() {
+        [] => {}
+        [one] => body.push(format!("message: {}", quoted(one))),
+        many => {
+            body.push("message:".to_string());
+            body.extend(many.iter().map(|m| format!("  - {}", quoted(m))));
+        }
+    }
+    if !message.is_empty() {
+        model.push_str(&format!(", message {}", message.join(" ?? ")));
+    }
     let top = |l: &str| indent_of(l) == 0 && !is_blank(l);
     let defaults = lines
         .iter()
@@ -908,7 +947,14 @@ pub fn main(argv: &[String]) -> i32 {
     // last: it re-reads the lines the other kinds have already changed.
     let mut failure_plan: Option<FailurePlan> = None;
     if want_failure && wanted.is_empty() {
-        match splice_failure(&mut lines, &selection, &inventory, force) {
+        // The schema is read only for the message paths its @source
+        // already maps; a workspace with none yet still gets a model.
+        let sdl = crate::factory_io::read_to_string(&dir, ".factory/workspace.yaml")
+            .ok()
+            .and_then(|w| crate::yaml::parse(&w).ok())
+            .and_then(|w| crate::reconcile::read_schema_file(&dir, &w).ok())
+            .map(|(_, sdl)| sdl);
+        match splice_failure(&mut lines, &selection, &inventory, sdl.as_deref(), force) {
             Ok(plan) => failure_plan = Some(plan),
             Err(why) => skipped.push(("defaults.failure".to_string(), why)),
         }

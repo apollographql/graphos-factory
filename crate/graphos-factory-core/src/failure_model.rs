@@ -896,14 +896,50 @@ fn success_body(op: &Value) -> Option<Value> {
     get_str(response, "shape_ref").map(|r| serde_json::json!({ "$ref": r }))
 }
 
+/// The bodies an operation documents beside its success body, each resolved
+/// through `$ref`s: every error response (any status, `default` included),
+/// and every other branch of a `oneOf`/`anyOf` 2xx response, which is how a
+/// source that answers a failure with a 200 documents it.
+fn other_bodies(op: &Value, shapes: &Object, success: &Value) -> Vec<Value> {
+    let mut out: Vec<Value> = get_arr(op, "errors")
+        .into_iter()
+        .flatten()
+        .filter_map(|e| get_str(e, "shape_ref"))
+        .map(|r| deref(&serde_json::json!({ "$ref": r }), shapes))
+        .collect();
+    if let Some(r) = get(op, "response").and_then(|r| get_str(r, "shape_ref")) {
+        let whole = deref(&serde_json::json!({ "$ref": r }), shapes);
+        for key in ["oneOf", "anyOf"] {
+            for branch in get_arr(&whole, key).into_iter().flatten() {
+                let branch = deref(branch, shapes);
+                if &branch != success {
+                    out.push(branch);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Does `body` require `name`, pinned to the literal `v`?
+fn pins(body: &Value, name: &str, v: bool, shapes: &Object) -> bool {
+    requires(body, name)
+        && get_obj(body, "properties")
+            .and_then(|p| p.get(name))
+            .and_then(|p| pinned_bool(p, shapes))
+            == Some(v)
+}
+
 /// The source's own statement of a body flag: the success body requires a
-/// boolean property pinned to one literal, and an error response the same
-/// operation documents (any status, `default` included) requires it pinned
-/// to the other. Returns `(property, success value)`. Read from literals the
-/// document pins, never from a property's name.
+/// boolean property pinned to one literal, and another body the same
+/// operation documents (an error response, or the other branch of a
+/// success/error union) requires it pinned to the other. Returns
+/// `(property, success value)`. Read from literals the document pins, never
+/// from a property's name.
 pub fn spec_flag(op: &Value, shapes: &Object) -> Option<(String, bool)> {
     let success = deref(&success_body(op)?, shapes);
     let props = get_obj(&success, "properties")?;
+    let others = other_bodies(op, shapes, &success);
     for (name, prop) in props {
         if !requires(&success, name) {
             continue;
@@ -911,30 +947,74 @@ pub fn spec_flag(op: &Value, shapes: &Object) -> Option<(String, bool)> {
         let Some(v) = pinned_bool(prop, shapes) else {
             continue;
         };
-        let opposed = get_arr(op, "errors").into_iter().flatten().any(|e| {
-            let Some(r) = get_str(e, "shape_ref") else {
-                return false;
-            };
-            let error = deref(&serde_json::json!({ "$ref": r }), shapes);
-            requires(&error, name)
-                && get_obj(&error, "properties")
-                    .and_then(|p| p.get(name))
-                    .and_then(|p| pinned_bool(p, shapes))
-                    == Some(!v)
-        });
-        if opposed {
+        if others.iter().any(|e| pins(e, name, !v, shapes)) {
             return Some((name.clone(), v));
         }
     }
     None
 }
 
+/// The source's own statement of where a failure's message is: every
+/// failure body the operation documents that requires a free string
+/// property beside the flag requires exactly one, and they agree. Under a
+/// body flag the failure bodies are the ones pinning the flag the other way;
+/// with none, the error responses. Read from what the document requires,
+/// never from a property's name.
+pub fn spec_message(op: &Value, shapes: &Object, flag: Option<&(String, bool)>) -> Option<String> {
+    let success = success_body(op)
+        .map(|b| deref(&b, shapes))
+        .unwrap_or(Value::Null);
+    let bodies: Vec<Value> = match flag {
+        Some((path, v)) => other_bodies(op, shapes, &success)
+            .into_iter()
+            .filter(|b| pins(b, path, !*v, shapes))
+            .collect(),
+        None => get_arr(op, "errors")
+            .into_iter()
+            .flatten()
+            .filter_map(|e| get_str(e, "shape_ref"))
+            .map(|r| deref(&serde_json::json!({ "$ref": r }), shapes))
+            .collect(),
+    };
+    let mut found: Option<String> = None;
+    for body in &bodies {
+        let strings: Vec<&String> = get_obj(body, "properties")
+            .into_iter()
+            .flatten()
+            .filter(|(name, prop)| {
+                let p = deref(prop, shapes);
+                requires(body, name)
+                    && flag.map(|(f, _)| f != *name).unwrap_or(true)
+                    && get_str(&p, "type") == Some("string")
+                    && get(&p, "const").is_none()
+                    && get(&p, "enum").is_none()
+            })
+            .map(|(name, _)| name)
+            .collect();
+        match (strings.as_slice(), &found) {
+            ([], _) => {}
+            ([one], None) => found = Some((*one).clone()),
+            ([one], Some(f)) if *one == f => {}
+            _ => return None,
+        }
+    }
+    found
+}
+
 /// What the source documents across the included operations: how many
-/// state a body flag, which one (when they agree), and how many there are.
+/// state a body flag, which one (when they agree), and how many there are;
+/// likewise the failure body's message property.
 pub struct SpecEvidence {
     pub flag: Option<(String, bool)>,
     pub flagged: usize,
     pub included: usize,
+    pub message: Option<String>,
+    pub messaged: usize,
+}
+
+/// The one value every entry agrees on, if any.
+fn agreed<T: Clone + PartialEq>(all: &[T]) -> Option<T> {
+    all.first().cloned().filter(|f| all.iter().all(|g| g == f))
 }
 
 pub fn spec_evidence(selection: &Value, inventory: &Value) -> SpecEvidence {
@@ -942,29 +1022,30 @@ pub fn spec_evidence(selection: &Value, inventory: &Value) -> SpecEvidence {
     let ops = get_arr(inventory, "operations")
         .cloned()
         .unwrap_or_default();
-    let mut flags: Vec<(String, bool)> = Vec::new();
-    let mut included = 0;
+    let mut included_ops: Vec<&Value> = Vec::new();
     for (key, entry) in get_obj(selection, "operations").into_iter().flatten() {
         if !truthy(get(entry, "include")) {
             continue;
         }
-        let Some(op) = ops.iter().find(|o| get_str(o, "key") == Some(key.as_str())) else {
-            continue;
-        };
-        included += 1;
-        if let Some(f) = spec_flag(op, &shapes) {
-            flags.push(f);
+        if let Some(op) = ops.iter().find(|o| get_str(o, "key") == Some(key.as_str())) {
+            included_ops.push(op);
         }
     }
-    let flagged = flags.len();
-    let agreed = flags
-        .first()
-        .cloned()
-        .filter(|f| flags.iter().all(|g| g == f));
+    let flags: Vec<(String, bool)> = included_ops
+        .iter()
+        .filter_map(|op| spec_flag(op, &shapes))
+        .collect();
+    let flag = agreed(&flags);
+    let messages: Vec<String> = included_ops
+        .iter()
+        .filter_map(|op| spec_message(op, &shapes, flag.as_ref()))
+        .collect();
     SpecEvidence {
-        flag: agreed,
-        flagged,
-        included,
+        flag,
+        flagged: flags.len(),
+        included: included_ops.len(),
+        message: agreed(&messages),
+        messaged: messages.len(),
     }
 }
 

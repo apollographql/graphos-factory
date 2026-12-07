@@ -959,3 +959,33 @@ fn codify_cites_a_random_decision_id_on_a_waiver_and_an_override() {
     );
     assert_eq!(code, 1);
 }
+
+/// A fail is a judgement, not a gap: the refusal says which of the body and
+/// the pinned document to correct, and names `codify --source` for the
+/// document. Nothing is written.
+#[test]
+fn waive_refuses_a_fail_and_names_the_source_patch() {
+    let dir = workspace_with_gap();
+    let before = read(dir.path(), ".factory/selection.yaml");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_graphos-factory-bare"))
+        .arg("codify")
+        .arg(dir.path())
+        .args([
+            "--waive",
+            "tests/fixtures/mappings/widget_missing.json",
+            "--status",
+            "fail",
+            "--reason",
+            "x",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("a fail is not waivable") && stderr.contains("codify --source"),
+        "{}",
+        stderr
+    );
+    assert_eq!(read(dir.path(), ".factory/selection.yaml"), before);
+}

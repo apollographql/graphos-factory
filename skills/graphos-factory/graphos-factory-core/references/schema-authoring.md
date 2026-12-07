@@ -774,10 +774,15 @@ hand, and prove it with a case for each way it can go.
 
 `graphos-factory-core selection draft` proposes the model:
 `body-flag` when the source document itself pins a boolean to opposite
-literals in the success and error responses, else `http-status` with a note
-that the document states no body signal. Most do not: read the vendor's
-error documentation and confirm the model with the user before you rely on
-the draft. `failure apply` refuses a model that is not confirmed. It also
+literals in the success body and a failure body (an error response, or the
+other branch of a success/error `oneOf` that a source answering failures
+with a 200 documents), else `http-status` with a note that the document
+states no body signal. It proposes a `message` too: the one free string
+property every failure body requires besides the flag, when the document
+settles it, else the paths the `@source`'s `errors` block already reads, in
+its order. Most documents state neither: read the vendor's error
+documentation and confirm the model with the user before you rely on the
+draft. `failure apply` refuses a model that is not confirmed. It also
 refuses a `message`, `code` or extension path that crosses an array the
 source documents without `[]`, which would map a list where a string
 belongs, and an extension named `code`, `vendorCode` or `httpStatus`.
@@ -795,6 +800,12 @@ Lint compares a confirmed model with the connectors:
   and every branch of its success response under a model read from the
   body) is not required: one model serves every operation it governs.
 - `failure-model-spec-disagrees`: the source pins a different flag.
+- `failure-connector-unbacked`: a root connector no inventory operation
+  serves. It has no selection entry, so no rule above reads it and no
+  `failure:` can be declared for it. Write the operation into a supplement
+  ([spec-intake.md](spec-intake.md) § When the document is incomplete),
+  rebuild the inventory and select it; it can then carry its own
+  `failure:`.
 - `failure-verdict-mismatch` (an error): a snapshot shows the router failing
   an answer the model reads as a success, or passing one it reads as a
   failure.

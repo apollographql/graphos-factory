@@ -389,12 +389,15 @@ fn draft_proposes_the_flag_the_source_pins_and_never_replaces_a_confirmed_model(
     });
     let (code, report) = draft(dir.path(), &["--failure"]);
     assert_eq!(code, 0, "{}", report);
-    assert_eq!(report["failure"]["model"], "body-flag ok = true");
+    assert_eq!(
+        report["failure"]["model"],
+        "body-flag ok = true, message error"
+    );
     let text = std::fs::read_to_string(dir.path().join(".factory/selection.yaml")).unwrap();
     assert!(
         text.contains("  failure:   # drafted by")
             && text.contains(
-                "    signal: body-flag\n    path: ok\n    success: true\n    confirmed: false\n"
+                "    signal: body-flag\n    path: ok\n    success: true\n    message: error\n    confirmed: false\n"
             ),
         "{}",
         text
@@ -430,10 +433,85 @@ fn draft_proposes_http_status_when_the_source_states_no_body_signal() {
     .unwrap();
     let (code, report) = draft(dir.path(), &["--failure"]);
     assert_eq!(code, 0, "{}", report);
-    assert_eq!(report["failure"]["model"], "http-status");
+    // No error body documented: the message is the one the @source reads.
+    assert_eq!(report["failure"]["model"], "http-status, message error");
     let text = std::fs::read_to_string(dir.path().join(".factory/selection.yaml")).unwrap();
     assert!(
         text.starts_with("contract_version: 1\ndefaults:\n  failure:"),
+        "{}",
+        text
+    );
+}
+
+/// A source that answers a failure with a 200 documents it as the other
+/// branch of a success/error union; the flag that branch pins the other way
+/// is the source's own statement, with no separate error response.
+#[test]
+fn draft_reads_the_flag_from_a_success_error_union() {
+    let dir = workspace(Ws {
+        failure: "",
+        errors: "",
+        ..Ws::default()
+    });
+    let mut inv = inventory("application/json");
+    inv["operations"][0]["errors"] = json!([]);
+    inv["operations"][0]["response"]["shape_ref"] = json!("#/shapes/WidgetListResponse");
+    inv["operations"][0]["response"]["referenced_shape"] = json!("#/shapes/WidgetList");
+    inv["shapes"]["WidgetListResponse"] =
+        json!({"oneOf": [{"$ref": "#/shapes/WidgetList"}, {"$ref": "#/shapes/Error"}]});
+    std::fs::write(
+        dir.path().join(".factory/inventory.json"),
+        graphos_factory_core::json::pretty(&inv),
+    )
+    .unwrap();
+    let (code, report) = draft(dir.path(), &["--failure"]);
+    assert_eq!(code, 0, "{}", report);
+    assert_eq!(
+        report["failure"]["model"],
+        "body-flag ok = true, message error"
+    );
+    // Lint reads the same statement: the hint names the flag.
+    let undeclared = workspace(Ws {
+        failure: "",
+        ..Ws::default()
+    });
+    std::fs::write(
+        undeclared.path().join(".factory/inventory.json"),
+        graphos_factory_core::json::pretty(&inv),
+    )
+    .unwrap();
+    assert!(findings(undeclared.path())
+        .iter()
+        .any(|(r, m)| r == "failure-model-undeclared" && m.contains("pins `ok` to true")));
+}
+
+/// A failure body requiring two free strings does not say which is the
+/// message; the draft then proposes the paths the @source errors block
+/// already reads, in its order, as a list.
+#[test]
+fn draft_proposes_the_sources_message_paths_when_the_document_does_not_settle_it() {
+    let dir = workspace(Ws {
+        failure: "",
+        errors: "errors: { message: \"$($.detail ?? $.errors->first.message ?? 'Widget Co request failed')\" }",
+        ..Ws::default()
+    });
+    let mut inv = inventory("application/json");
+    inv["shapes"]["Error"]["required"] = json!(["ok", "error", "detail"]);
+    inv["shapes"]["Error"]["properties"]["detail"] = json!({"type": "string"});
+    std::fs::write(
+        dir.path().join(".factory/inventory.json"),
+        graphos_factory_core::json::pretty(&inv),
+    )
+    .unwrap();
+    let (code, report) = draft(dir.path(), &["--failure"]);
+    assert_eq!(code, 0, "{}", report);
+    assert_eq!(
+        report["failure"]["model"],
+        "body-flag ok = true, message detail ?? errors[].message"
+    );
+    let text = std::fs::read_to_string(dir.path().join(".factory/selection.yaml")).unwrap();
+    assert!(
+        text.contains("    message:\n      - detail\n      - errors[].message\n"),
         "{}",
         text
     );
@@ -1078,4 +1156,39 @@ fn a_failure_beside_the_payload_is_a_partial_answer() {
     assert!(!out.contains("@connect"), "{}", out);
     snapshot(off.path(), 0, true);
     assert!(!rules(off.path()).contains(&"failure-verdict-mismatch".to_string()));
+}
+
+/// A root connector no inventory operation serves has no selection entry,
+/// so no failure rule reads it and no `failure:` can be declared for it;
+/// the warning names it and the supplement that would make it selectable.
+#[test]
+fn a_connector_no_inventory_operation_serves_is_reported() {
+    let dir = workspace(Ws::default());
+    assert!(!rules(dir.path()).contains(&"failure-connector-unbacked".to_string()));
+    let schema = dir.path().join("widget-co.graphql");
+    let sdl = std::fs::read_to_string(&schema).unwrap().replace(
+        "type Query {\n",
+        "type Query {\n  widget_co_search: [Widget_Co_Widget]\n    @connect(source: \"widget_co\", http: { GET: \"/v1/search\" }, selection: \"id\")\n",
+    );
+    std::fs::write(&schema, sdl).unwrap();
+    let found = findings(dir.path());
+    let hit = found
+        .iter()
+        .find(|(r, _)| r == "failure-connector-unbacked")
+        .unwrap_or_else(|| panic!("{:?}", found));
+    assert!(
+        hit.1.contains("Query.widget_co_search (GET /v1/search)") && hit.1.contains("supplement"),
+        "{}",
+        hit.1
+    );
+    // Only under a confirmed model: a draft is failure-model-undeclared's.
+    std::fs::write(
+        dir.path().join(".factory/selection.yaml"),
+        SELECTION.replace(
+            "{{FAILURE}}",
+            &BODY_FLAG.replace("confirmed: true", "confirmed: false"),
+        ),
+    )
+    .unwrap();
+    assert!(!rules(dir.path()).contains(&"failure-connector-unbacked".to_string()));
 }

@@ -264,6 +264,11 @@ merged into `inventory.json` by hand or by a script: the inventory would
 then hold operations nothing can rebuild, and the next `codify --source` or
 `sources refresh` would drop them without a word.
 
+A connector you wrote by hand for an endpoint the document lacks belongs
+here too. Until an inventory operation serves it, it has no selection entry:
+no failure-model rule reads it and it cannot carry its own `failure:`
+(lint's `failure-connector-unbacked`), and its stubs are `unmatched`.
+
 ```yaml
 # .factory/sources.lock.yaml
   - kind: supplement

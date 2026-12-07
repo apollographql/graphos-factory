@@ -4577,6 +4577,43 @@ fn errors_block_entries(block: &str) -> Vec<(bool, String, usize)> {
     out
 }
 
+/// The message paths the `@source`'s `errors` block already reads, in the
+/// failure model's path grammar (`errors[].message`), in the order the
+/// mapping tries them. `selection draft --failure` proposes them as the
+/// model's `message` when the source document does not settle it.
+pub(crate) fn source_message_paths(sdl: &str) -> Vec<String> {
+    let Some(source) = directives(sdl, "source").into_iter().next() else {
+        return Vec::new();
+    };
+    let Some((block, _)) = errors_block(&source.args) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for (extensions, value, _) in errors_block_entries(&block) {
+        if extensions {
+            continue;
+        }
+        for path in error_mapping_paths(&value) {
+            let mut text = String::new();
+            for step in &path.steps {
+                match step {
+                    ErrorPathStep::Prop(n) => {
+                        if !text.is_empty() {
+                            text.push('.');
+                        }
+                        text.push_str(n);
+                    }
+                    ErrorPathStep::Item => text.push_str("[]"),
+                }
+            }
+            if crate::failure_model::parse_path(&text).is_some() && !out.contains(&text) {
+                out.push(text);
+            }
+        }
+    }
+    out
+}
+
 /// Can this shape say for certain which properties a body carries? An
 /// object with listed `properties` and nothing that admits others
 /// (`additionalProperties` other than `false`, `patternProperties`, a
@@ -5309,6 +5346,49 @@ fn lint_failure_model(
         })
     };
     let reads = |expr: &str, steps: &[String]| names(&is_success_paths(expr), steps);
+
+    // Rule: failure-connector-unbacked. A root connector no inventory
+    // operation explains has no selection entry, so no rule below reads its
+    // isSuccess or errors block and no `failure:` can be declared for it.
+    if declared.as_ref().is_some_and(|m| m.confirmed) {
+        let mut unbacked: Vec<String> = Vec::new();
+        for root in ["Query", "Mutation"] {
+            for span in crate::reconcile::field_spans(sdl, root) {
+                let Some(c) = &span.connect else {
+                    continue;
+                };
+                if let Ok(None) = crate::reconcile::match_operation(
+                    inventory,
+                    c.method.as_deref(),
+                    c.path.as_deref(),
+                    &[],
+                ) {
+                    unbacked.push(format!(
+                        "{}.{} ({} {})",
+                        root,
+                        span.name,
+                        c.method.as_deref().unwrap_or("?"),
+                        c.path.as_deref().unwrap_or("?")
+                    ));
+                }
+            }
+        }
+        if !unbacked.is_empty() {
+            findings.warn(
+                "failure-connector-unbacked",
+                format!(
+                    "{} root {} no inventory operation serves ({}), so no failure-model rule reads {} isSuccess or errors block and no operation can carry {} own `failure:` — write the operation into a supplement (`kind: supplement`, `provenance: docs` in sources.lock.yaml, citing the vendor's page), rebuild the inventory, and select it (workspace-contract.md § sources.lock.yaml)",
+                    unbacked.len(),
+                    if unbacked.len() == 1 { "connector" } else { "connectors" },
+                    named(&unbacked),
+                    if unbacked.len() == 1 { "its" } else { "their" },
+                    if unbacked.len() == 1 { "its" } else { "their" },
+                ),
+                Some(schema_file),
+                None,
+            );
+        }
+    }
 
     // (where the governing expression is, the model) -> operations.
     let mut unapplied: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
