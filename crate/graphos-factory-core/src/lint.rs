@@ -5361,19 +5361,19 @@ fn lint_failure_model(
                 let Some(c) = &span.connect else {
                     continue;
                 };
-                if let Ok(None) = crate::reconcile::match_operation(
-                    inventory,
-                    c.method.as_deref(),
-                    c.path.as_deref(),
-                    &[],
-                ) {
-                    unbacked.push(format!(
-                        "{}.{} ({} {})",
-                        root,
-                        span.name,
-                        c.method.as_deref().unwrap_or("?"),
-                        c.path.as_deref().unwrap_or("?")
-                    ));
+                // A method and path the parser cannot read (a block-string
+                // or computed URI) say nothing about which operation serves
+                // the connector, so they are not evidence that none does.
+                let (Some(method), Some(path)) = (c.method.as_deref(), c.path.as_deref()) else {
+                    continue;
+                };
+                if path.is_empty() {
+                    continue;
+                }
+                if let Ok(None) =
+                    crate::reconcile::match_operation(inventory, Some(method), Some(path), &[])
+                {
+                    unbacked.push(format!("{}.{} ({} {})", root, span.name, method, path));
                 }
             }
         }

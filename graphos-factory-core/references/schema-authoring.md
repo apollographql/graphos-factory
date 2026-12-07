@@ -805,7 +805,8 @@ Lint compares a confirmed model with the connectors:
   `failure:` can be declared for it. Write the operation into a supplement
   ([spec-intake.md](spec-intake.md) § When the document is incomplete),
   rebuild the inventory and select it; it can then carry its own
-  `failure:`.
+  `failure:`. A connector whose METHOD and path lint cannot read (a block
+  string, a computed URI) is not reported: nothing shows it unbacked.
 - `failure-verdict-mismatch` (an error): a snapshot shows the router failing
   an answer the model reads as a success, or passing one it reads as a
   failure.

@@ -448,17 +448,55 @@ fn draft_proposes_http_status_when_the_source_states_no_body_signal() {
 /// is the source's own statement, with no separate error response.
 #[test]
 fn draft_reads_the_flag_from_a_success_error_union() {
+    // The inventory comes from a document, as a workspace's does: an
+    // OpenAPI 3.1 200 that is oneOf the success body and the error body,
+    // told apart by a `const` flag, with no error response declared.
+    let spec_dir = tempfile::tempdir().unwrap();
+    let spec = spec_dir.path().join("openapi.json");
+    std::fs::write(
+        &spec,
+        json!({
+            "openapi": "3.1.0",
+            "info": {"title": "Widget Co", "version": "1"},
+            "servers": [{"url": "https://api.widgets.test"}],
+            "paths": {"/widgets": {"get": {
+                "operationId": "listWidgets",
+                "responses": {"200": {"description": "The widgets, or an error",
+                    "content": {"application/json": {"schema": {"oneOf": [
+                        {"$ref": "#/components/schemas/WidgetList"},
+                        {"$ref": "#/components/schemas/Error"}]}}}}}}}},
+            "components": {"schemas": {
+                "WidgetList": {"type": "object", "required": ["ok", "widgets"], "properties": {
+                    "ok": {"type": "boolean", "const": true},
+                    "widgets": {"type": "array", "items": {"type": "object",
+                        "properties": {"id": {"type": "string"}}}}}},
+                "Error": {"type": "object", "required": ["ok", "error"], "properties": {
+                    "ok": {"type": "boolean", "const": false},
+                    "error": {"type": "string"}}}}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let inv = graphos_factory_core::inputs::build_files(&[spec])
+        .unwrap()
+        .0
+        .inventory;
+    // The builder records the success branch as the payload, so the
+    // failure body is the union's other branch.
+    let response = &inv["operations"][0]["response"];
+    assert_eq!(
+        response["referenced_shape"],
+        json!("#/shapes/WidgetList"),
+        "{}",
+        response
+    );
+    assert_eq!(inv["operations"][0]["errors"], json!([]));
+
     let dir = workspace(Ws {
         failure: "",
         errors: "",
         ..Ws::default()
     });
-    let mut inv = inventory("application/json");
-    inv["operations"][0]["errors"] = json!([]);
-    inv["operations"][0]["response"]["shape_ref"] = json!("#/shapes/WidgetListResponse");
-    inv["operations"][0]["response"]["referenced_shape"] = json!("#/shapes/WidgetList");
-    inv["shapes"]["WidgetListResponse"] =
-        json!({"oneOf": [{"$ref": "#/shapes/WidgetList"}, {"$ref": "#/shapes/Error"}]});
     std::fs::write(
         dir.path().join(".factory/inventory.json"),
         graphos_factory_core::json::pretty(&inv),
@@ -1191,4 +1229,33 @@ fn a_connector_no_inventory_operation_serves_is_reported() {
     )
     .unwrap();
     assert!(!rules(dir.path()).contains(&"failure-connector-unbacked".to_string()));
+}
+
+/// A connector whose method and path the parser cannot read is not
+/// reported unbacked: nothing shows that no operation serves it. A block
+/// string reads as an empty path; a computed URI reads as no method at all.
+#[test]
+fn an_unreadable_connector_is_not_reported_unbacked() {
+    for http in [
+        "http: { GET: \"\"\"/v1/search\"\"\" }",
+        "http: { GET: $config.searchUrl }",
+    ] {
+        let dir = workspace(Ws::default());
+        let schema = dir.path().join("widget-co.graphql");
+        let sdl = std::fs::read_to_string(&schema).unwrap().replace(
+            "type Query {\n",
+            &format!(
+                "type Query {{\n  widget_co_search: [Widget_Co_Widget]\n    @connect(source: \"widget_co\", {}, selection: \"id\")\n",
+                http
+            ),
+        );
+        std::fs::write(&schema, sdl).unwrap();
+        let found = findings(dir.path());
+        assert!(
+            !found.iter().any(|(r, _)| r == "failure-connector-unbacked"),
+            "{}: {:?}",
+            http,
+            found
+        );
+    }
 }
