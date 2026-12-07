@@ -1424,10 +1424,11 @@ fn every_pilot_scaffolds_only_valid_graphql_or_explicitly_refuses_the_rest() {
         let pilot = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../pilots/graphos")
             .join(name);
-        if !pilot.join(".factory/inventory.json").exists() {
-            eprintln!("skipping {}: not checked out next to the crate", name);
-            continue;
-        }
+        assert!(
+            pilot.join(".factory/inventory.json").exists(),
+            "{name}: no pilot at {}",
+            pilot.display()
+        );
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         copy_pilot_without_tests(&pilot, d);
@@ -1460,23 +1461,28 @@ fn every_pilot_scaffolds_only_valid_graphql_or_explicitly_refuses_the_rest() {
             apollo_compiler::Schema::parse(&sdl, "schema.graphql").unwrap(),
         );
         let cases_dir = d.join("tests/cases");
-        if cases_dir.exists() {
-            for entry in std::fs::read_dir(&cases_dir).unwrap() {
-                let path = entry.unwrap().path();
-                let text = std::fs::read_to_string(&path).unwrap();
-                assert!(
-                    apollo_compiler::ExecutableDocument::parse_and_validate(
-                        &schema,
-                        &text,
-                        "generated.graphql"
-                    )
-                    .is_ok(),
-                    "{}: {} was written but does not validate:\n{}",
-                    name,
-                    path.display(),
-                    text
-                );
-            }
+        let written = std::fs::read_dir(&cases_dir)
+            .map(|r| r.count())
+            .unwrap_or(0);
+        assert!(
+            written > 0,
+            "{name}: scaffold wrote no case, so nothing below is checked"
+        );
+        for entry in std::fs::read_dir(&cases_dir).unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                apollo_compiler::ExecutableDocument::parse_and_validate(
+                    &schema,
+                    &text,
+                    "generated.graphql"
+                )
+                .is_ok(),
+                "{}: {} was written but does not validate:\n{}",
+                name,
+                path.display(),
+                text
+            );
         }
     }
 }
