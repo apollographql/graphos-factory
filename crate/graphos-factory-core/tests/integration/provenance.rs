@@ -134,7 +134,9 @@ fn lock_v1_records_optional_skill_binary_toolchain_inputs_and_outputs() {
         assert_eq!(
             build_dirty,
             !status.stdout.is_empty(),
-            "the build stamp must match the source tree used by this Cargo invocation"
+            "the build stamp must match the source tree used by this Cargo invocation \
+             (a file created directly in the repository root or crate/ after a clean build \
+             is the one change build.rs does not watch: touch crate/graphos-factory-core/build.rs)"
         );
     }
     assert_eq!(lock["provenance"]["toolchain"]["connect_spec"], "v0.3");
