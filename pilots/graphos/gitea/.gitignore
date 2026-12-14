@@ -1,0 +1,4 @@
+# What a live run with --writes keeps on this machine: the resources it
+# created and has not removed yet, and the lock that keeps two runs apart.
+.factory/live-ledger.jsonl
+.factory/live-ledger.jsonl.lock

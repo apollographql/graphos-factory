@@ -1,0 +1,7 @@
+query($index: ID!) {
+  gitea_issue(owner: "fixture", repo: "fixture-repo", index: $index) {
+    number
+    title
+    state
+  }
+}

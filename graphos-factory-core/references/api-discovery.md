@@ -95,6 +95,14 @@ carries real risk, so:
 - **Record the probe** in `sources.lock.yaml`: base URL, time, the
   operations covered, the credential variable name.
 
+To record many requests at once, run the live layer with `bash $S/live.sh .
+--record` (testing.md § Live smoke tests): every upstream exchange of every
+live case is scrubbed and written as a sample with `provenance: "live"`,
+under the same rules as a probe (scrubbed before anything is written,
+credential by name, `sources.lock.yaml` entry, which here lists the `cases`).
+It records only what the live cases request, so an operation with no case
+needs a `probe`.
+
 What a probe proves, in order of value:
 
 1. the endpoint exists and the auth scheme is right (a 200 at all);
@@ -116,6 +124,9 @@ Recorded samples become two things:
 Synthesise conservatively — a field seen in one of three samples is
 optional, not absent; a field seen as both string and null is nullable.
 More samples make the oracle stricter, which is the right direction.
+`graphos-factory-core samples status .` says, per operation, which e2e stubs are
+recorded and which are still spec-derived, and names the commands that move a
+sample from `.factory/samples/` into the oracle and the stubs.
 
 ## When to stop discovering
 
@@ -133,8 +144,16 @@ The playbook above is mechanised by four scripts; the order matters.
    the sample belongs to (with `{placeholders}` in the path, exactly as the
    inventory will spell it), `--url` the concrete request. GET only unless
    `--allow-write`; a credential comes from `--auth-env NAME` and only the
-   name is stored. Everything is scrubbed before it touches disk and a
-   residual secret-looking token stops the write. Each probe appends itself
+   name is stored. The credential is stored as its `{$env.NAME}` template
+   wherever it was sent: a header keeps a bare scheme word in front of it
+   (`Bearer {$env.NAME}`), a query value is the template alone. Everything
+   else is scrubbed before it touches disk, and a residual secret-looking
+   token stops the write, as does the credential surviving anywhere (exit 4,
+   whatever the flags). The URL and headers go to curl on stdin, so the
+   credential is never on an argument list; a header that starts with `@` or
+   holds a line break is refused. `fixtures` refuses a sample whose
+   credential header, query value or path holds a `<redacted…>` marker (no
+   stub could match it) and says to record it again. Each probe appends itself
    to `sources.lock.yaml`. **Probe the failures too**: a 404, an over-draw,
    an out-of-range parameter — the error shapes are part of the API, and
    they are where vendors' docs are wrongest.

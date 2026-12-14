@@ -282,3 +282,291 @@ fn scrub_string(s: &str, path: &str, state: &mut State, under_sensitive: bool) -
     }
     out
 }
+
+// ── the credential ───────────────────────────────────────────────────────────
+
+/// The credential AUTH_EXPR names, and every spelling of its value a sample
+/// or an output line could carry: raw, percent-encoded (either hex case),
+/// form-encoded (`+` for a space) and JSON-escaped.
+pub struct Secret {
+    name: Option<String>,
+    value: Option<String>,
+    forms: Vec<String>,
+    patterns: Vec<Regex>,
+}
+
+/// The shortest credential whose value is used as a scrub pattern. A
+/// shorter one (no real API token is) would redact unrelated text wherever
+/// its characters happened to occur, so it is matched only where it is
+/// sent: a header whose whole value is the credential, or a scheme word and
+/// the credential. Anywhere else in a header it is a residual, which refuses
+/// the sample unless `--allow-residual`.
+pub const MIN_PATTERN_LEN: usize = 8;
+
+impl Secret {
+    /// An empty value is no credential at all.
+    pub fn new(name: Option<String>, value: Option<String>) -> Secret {
+        let value = value.filter(|v| !v.is_empty());
+        let mut forms: Vec<String> = Vec::new();
+        if let Some(v) = value
+            .as_ref()
+            .filter(|v| v.chars().count() >= MIN_PATTERN_LEN)
+        {
+            let pct = |upper: bool| -> String {
+                v.bytes()
+                    .map(|b| {
+                        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                            (b as char).to_string()
+                        } else if upper {
+                            format!("%{:02X}", b)
+                        } else {
+                            format!("%{:02x}", b)
+                        }
+                    })
+                    .collect()
+            };
+            let json = serde_json::to_string(v).unwrap_or_default();
+            let json = json[1..json.len().saturating_sub(1).max(1)].to_string();
+            for f in [
+                v.clone(),
+                pct(true),
+                pct(false),
+                url::form_urlencoded::byte_serialize(v.as_bytes()).collect::<String>(),
+                json.clone(),
+                json.replace('/', "\\/"),
+            ] {
+                if !f.is_empty() && !forms.contains(&f) {
+                    forms.push(f);
+                }
+            }
+        }
+        // Longest first, so a form never leaves part of a longer one behind.
+        forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
+        let patterns = forms
+            .iter()
+            .filter_map(|f| Regex::new(&regex::escape(f)).ok())
+            .collect();
+        Secret {
+            name,
+            value,
+            forms,
+            patterns,
+        }
+    }
+
+    /// The variable's name, only when its value was at hand to replace.
+    pub fn known_name(&self) -> Option<&str> {
+        self.value.as_ref().and(self.name.as_deref())
+    }
+
+    pub fn template(&self) -> Option<String> {
+        self.known_name().map(|n| format!("{{$env.{}}}", n))
+    }
+
+    pub fn redact(&self, text: &str) -> String {
+        let mut out = text.to_string();
+        for f in &self.forms {
+            out = out.replace(f.as_str(), "<redacted>");
+        }
+        out
+    }
+
+    pub fn found_in(&self, text: &str) -> bool {
+        self.forms.iter().any(|f| text.contains(f.as_str()))
+    }
+}
+
+/// What scrubbing one exchange produced, beyond the scrubbed values.
+#[derive(Default)]
+pub struct Scrubbed {
+    pub replacements: serde_json::Map<String, Value>,
+    pub residual: Vec<Residual>,
+}
+
+impl Scrubbed {
+    pub fn bump(&mut self, key: &str, n: u64) {
+        let prev = self
+            .replacements
+            .get(key)
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        self.replacements
+            .insert(key.to_string(), Value::from(prev + n));
+    }
+
+    /// `scrub::scrub` with the credential's spellings as extra patterns. The
+    /// scrubber counts an extra pattern under `extra:<pattern>`, and the
+    /// pattern is the credential, so the count is kept as `credential`.
+    pub fn value(&mut self, v: &Value, secret: &Secret, path: &str) -> Value {
+        let r = scrub(v, &secret.patterns, path);
+        for (k, n) in r.replacements {
+            let key = if k.starts_with("extra:") {
+                "credential".to_string()
+            } else {
+                k
+            };
+            self.bump(&key, n.as_u64().unwrap_or(0));
+        }
+        self.residual.extend(r.residual);
+        r.value
+    }
+
+    /// Name/value pairs (a query string, a form body), decoded: a value equal
+    /// to the credential becomes its `{$env.NAME}` template, a value whose
+    /// key names a credential is redacted, and every other value goes
+    /// through the scrubber.
+    pub fn pairs(
+        &mut self,
+        pairs: Vec<(String, String)>,
+        secret: &Secret,
+        path: &str,
+    ) -> Vec<(String, String)> {
+        pairs
+            .into_iter()
+            .map(|(k, v)| {
+                if secret.value.as_deref() == Some(v.as_str()) {
+                    if let Some(t) = secret.template() {
+                        self.bump("credential", 1);
+                        return (k, t);
+                    }
+                }
+                if is_sensitive_key(&k) && !v.is_empty() {
+                    let lower = k.to_lowercase();
+                    self.bump(&format!("key:{}", lower), 1);
+                    return (k, format!("<redacted:{}>", lower));
+                }
+                let scrubbed =
+                    self.value(&Value::from(v.as_str()), secret, &format!("{}.{}", path, k));
+                (k, scrubbed.as_str().unwrap_or("").to_string())
+            })
+            .collect()
+    }
+
+    /// A URL: its path through the scrubber, its query pair by pair.
+    pub fn url(&mut self, raw: &str, secret: &Secret) -> String {
+        let Ok(parsed) = url::Url::parse(raw) else {
+            return self
+                .value(&Value::from(raw), secret, "$.url")
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+        };
+        let path = self
+            .value(&Value::from(parsed.path()), secret, "$.url.path")
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        let mut out = format!("{}{}", parsed.origin().ascii_serialization(), path);
+        if parsed.query().is_some() {
+            let pairs: Vec<(String, String)> = parsed
+                .query_pairs()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            let pairs = self.pairs(pairs, secret, "$.url.query");
+            let mut ser = url::form_urlencoded::Serializer::new(String::new());
+            for (k, v) in &pairs {
+                ser.append_pair(k, v);
+            }
+            out.push('?');
+            out.push_str(&ser.finish());
+        }
+        out
+    }
+
+    /// Request headers, name to value: the credential in a value becomes its
+    /// `{$env.NAME}` template, the whole map goes through the scrubber
+    /// (which redacts an `Authorization` value wholesale), and then a header
+    /// that held only a scheme word and the credential gets its template
+    /// back, so `fixtures` writes a matcher a test credential satisfies. A
+    /// sensitive header that did not hold the known credential stays
+    /// redacted.
+    pub fn headers(
+        &mut self,
+        headers: Vec<(String, String)>,
+        secret: &Secret,
+        path: &str,
+    ) -> Value {
+        let mut map = Map::new();
+        let mut templated: Vec<(String, String)> = Vec::new();
+        for (name, value) in headers {
+            let mut v = value;
+            if let (Some(t), Some(c)) = (secret.template(), &secret.value) {
+                let short = c.chars().count() < MIN_PATTERN_LEN;
+                let whole = v == *c
+                    || v.strip_suffix(c.as_str())
+                        .is_some_and(|before| scheme_word(before));
+                if short && whole {
+                    let before = &v[..v.len() - c.len()];
+                    v = format!("{}{}", before, t);
+                    templated.push((name.clone(), v.clone()));
+                } else if short && v.contains(c.as_str()) {
+                    self.residual.push(Residual {
+                        path: format!("{}.{}", path, name),
+                        sample: format!(
+                            "a credential shorter than {} characters, in a header that is not just a scheme word and the credential",
+                            MIN_PATTERN_LEN
+                        ),
+                    });
+                } else if !short && v.contains(c.as_str()) {
+                    v = v.replace(c.as_str(), &t);
+                    templated.push((name.clone(), v.clone()));
+                }
+            }
+            map.insert(name, Value::from(v));
+        }
+        let mut out = self.value(&Value::Object(map), secret, path);
+        if let (Some(n), Some(h)) = (secret.known_name(), out.as_object_mut()) {
+            for (name, t) in &templated {
+                // A header that is more than a scheme word and the
+                // credential keeps the template alone: whatever else it
+                // held is not restored.
+                let kept = if credential_template(t, n) {
+                    t.clone()
+                } else {
+                    format!("{{$env.{}}}", n)
+                };
+                h.insert(name.clone(), Value::from(kept));
+            }
+        }
+        out
+    }
+}
+
+/// Whether a recorded value carries a scrubber's redaction marker
+/// (`<redacted>`, `<redacted:authorization>`, `Bearer <redacted>`): a value
+/// no real request sends, so a matcher demanding it can never match.
+pub fn is_redacted(value: &str) -> bool {
+    value.contains("<redacted")
+}
+
+/// The scheme word a credential header keeps before its `{$env.NAME}`
+/// (`token `, `Bearer `, `Basic `): restored after the structural scrub,
+/// which redacts every `Authorization` value wholesale, so `fixtures` can
+/// still tell a credential matcher from a literal one. Only a bare word of
+/// letters and hyphens followed by one space, and nothing after the
+/// template; anything else in the header (`key=… token={$env.X}`) could be
+/// another secret, so such a header is stored as the template alone.
+pub fn credential_template(templated: &str, var: &str) -> bool {
+    let t = format!("{{$env.{}}}", var);
+    match templated.strip_suffix(&t) {
+        Some(before) => !before.contains(&t) && (before.is_empty() || scheme_word(before)),
+        None => false,
+    }
+}
+
+/// A bare scheme word and one space (`Bearer `), nothing that looks like a
+/// secret.
+fn scheme_word(before: &str) -> bool {
+    Regex::new(r"^[A-Za-z][A-Za-z-]{0,19} $")
+        .unwrap()
+        .is_match(before)
+        && !looks_like_secret(before.trim_end())
+}
+
+/// Every spelling of `v` a sample or an output line could carry: raw,
+/// percent-encoded (either hex case), form-encoded (`+` for a space) and
+/// JSON-escaped with and without `\/`; empty spellings left out, longest
+/// first.
+pub fn spellings(v: &str) -> Vec<String> {
+    Secret::new(None, Some(v.to_string())).forms
+}

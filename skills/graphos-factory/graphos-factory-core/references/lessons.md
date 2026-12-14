@@ -720,6 +720,83 @@ is a patch to the pinned document (`codify --source`). Nothing goes into
 `inventory-not-rebuildable` names an inventory its inputs do not
 reproduce, and `inventory supplement` moves the hand-merged operations out.
 
+## A drafted read fetched more than its connector maps, and chained an id on the wrong entity
+
+**Seen on:** a short-term-rentals demo API, the first real run of a drafted live suite, 2026-11-16.
+
+The draft selected every field the type has. Two list reads made 6 and 4
+upstream requests: their connectors mapped `amenities { id }` and the document
+asked for `amenities { id category name }`, so the router resolved the rest
+through the entity connector, one `GET /listings/<id>` per item. A by-id read
+whose operation returns amenities took its `id` from the first amenity
+(`am-1`) and the API was asked for `/listings/am-1/amenities`: the operation's
+return type was an amenity, its parameter was `listingId`.
+
+**Rule:** a read that is meant to be one upstream request selects only what
+the root field's own `@connect` selection maps; any other field costs a
+request through another connector, per list item. An id is chained on the
+entity its source parameter names (`listingId` is a listing's `id`), never on
+the type the operation returns. Where the parameter names no entity, chain
+nothing and ask for a value.
+
+## A label is not a guard
+
+**Seen on:** the first design of live writes, and a card-deck demo API, 2026-11-17.
+
+A live case carried `safety: write-safe`, and the runner sent every case it
+was given: the field was read for printing and for nothing else. On a
+card-deck demo API, the `new` endpoints are GETs that create a deck on the
+real service and return an id nothing removes; the verb says read and the
+effect is a create. A review found the same hole more ways: a non-GET
+connector nested under a query root was classified as a read, and a step
+could address another parent through a path parameter given as a literal.
+
+**Rule:** what decides whether a case writes is computed from the document
+and the inventory, never from the label an author typed; lint compares the
+two. A case that touches data must take every id from the create it belongs
+to, so the run can only change what it made.
+
+## A consent record must name the affirmative choice
+
+**Seen on:** the review of the live-write decision records, 2026-11-17.
+
+The first check read "a decision resolved by the user" as consent. A record
+the user resolved with `reject` met it, so a rejected plan ran. Reopened
+records and records an agent resolved passed the same test.
+
+**Rule:** a consent record has exactly two choices, `approve` and `reject`,
+and counts only when it is resolved, by the user, with `approve`. Check the
+answer and not the status. The agent asks, then records what the user said;
+it never resolves a consent record itself.
+
+## A create can succeed upstream and fail its own assertion
+
+**Seen on:** the review of live-write teardown, 2026-11-17.
+
+A create returned 201 and the case's `require:` failed (a field the API
+renamed). The run recorded the failure and stopped. The resource stayed on the
+account, and no later step knew its id. A create whose answer carried no id
+at the expected path left a record the same way.
+
+**Rule:** the id goes into the ledger the moment the create answers, before
+its `require:` is judged, and teardown runs on every exit path. When the id
+cannot be read, say `POSSIBLY LEFT BEHIND` and have a person check the target:
+a run that cannot name what it created cannot claim it removed it.
+
+## An API with no credential can never pass a credential preflight
+
+**Seen on:** the first real run of live writes against a card-deck demo API,
+2026-11-17.
+
+The service needs no key, so its template names no credential variable. The
+write run required a preflight that proved a credential, and could not
+proceed. Another case: a create the API is expected to refuse had no way to
+end a lifecycle, so it was reported as a failure.
+
+**Rule:** with no credential variable, skip the preflight with a stated line
+and bind the target by its host. A create that is expected to be refused is a
+lifecycle ending of its own (`refused:`), whose id path must yield nothing.
+
 ## A 200 can be a failure
 
 **Seen on:** a messaging API, a hand-written schema served to agents in 2026-09, found 2026-10-22.

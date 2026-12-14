@@ -61,8 +61,13 @@ pub const USAGE: &str = "usage: graphos-factory-core <command> [args]
   probe      [workspace] --key K --url URL …           one recorded, scrubbed live request
   infer      [workspace] [--update-inventory] [--json]
   fixtures   [workspace] [--check]
-  evidence   [workspace] --scripts DIR [--skip a,b] [--only a,b]
+  samples    import [workspace] --case NAME [--base URL] [--allow-residual] [--json]   a WireMock request journal on stdin -> scrubbed samples (provenance: live); unmatched, unreached and undecodable exchanges reported, never written; exit 4 on a residual secret
+             status [workspace] [--json]               per selected operation: samples recorded, and whether its e2e stub is recorded or spec-derived
+  evidence   [workspace] --scripts DIR [--skip a,b] [--only a,b] [--writes [--side-effects]]   --writes: the live layer runs live.sh --writes (the workspace's lifecycles, under the user's approved target and plan); --side-effects with it: also the writes tests/live.yaml's effects: names, each under its own approved decision; a refused write run is not_run
   auth-env   [workspace]                               env var named by AUTH_EXPR's test_default
+  base-url   [workspace]                               BASE_URL_VAR and REAL_BASE_URL, for a live run that records through WireMock
+  live-check candidate [workspace]                     the one request the live preflight sends: the cheapest selected GET with no required parameter, its URL, and where the credential travels
+             excerpt [workspace] [--secret-env NAME]… [--max N]   a response body on stdin -> one scrubbed line, the credential and each named variable's value redacted
   yaml2json  <file>                                    a YAML document as JSON, for shell scripts
   error-statuses [workspace]                           root field and documented non-2xx statuses, for e2e.sh
   version
@@ -140,6 +145,21 @@ pub const VERBS: &[(&str, &[&str])] = &[
     ("links", &["apply"]),
     ("failure", &["apply"]),
     ("batch", &["find"]),
+    ("samples", &["import", "status"]),
+    ("live-check", &["candidate", "excerpt"]),
+    (
+        "live-writes",
+        &[
+            "classify",
+            "snapshot",
+            "snapshot-check",
+            "plan",
+            "target",
+            "ledger-list",
+            "ledger-append",
+            "ledger-remove",
+        ],
+    ),
 ];
 
 /// True when the arguments after the command ask for help.
@@ -191,6 +211,8 @@ pub fn usage(command: &str, argv: &[String]) -> Option<String> {
         ("selection", Some("set")) => Some(cmd::selection_set::USAGE.to_string()),
         ("links", _) => Some(cmd::links::USAGE.to_string()),
         ("failure", _) => Some(cmd::failure::USAGE.to_string()),
+        ("live-check", _) => Some(cmd::live_check::USAGE.to_string()),
+        ("live-writes", _) => Some(cmd::live_writes::USAGE.to_string()),
         _ => crate::target::command(command)
             .and_then(|(_, c)| c.usage)
             .map(str::to_string),

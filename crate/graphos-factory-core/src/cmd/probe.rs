@@ -6,8 +6,16 @@
 //!         [--note TEXT] [--allow-write] [--allow-residual] [--dry-run] [--json]
 //!
 //! GET/HEAD only unless --allow-write; everything is scrubbed before it
-//! touches disk; a residual secret-looking value refuses the write (exit 4).
-//! The request goes through curl so the container's proxy and CA apply.
+//! touches disk; a residual secret-looking value refuses the write (exit 4),
+//! and so, whatever the flags, does the credential surviving anywhere. The
+//! credential is recorded as its `{$env.NAME}` template wherever it was sent
+//! (a header keeps its scheme word, a query value is the template alone), as
+//! `samples import` records it, so `fixtures` can match any test credential.
+//! The request goes through curl so the container's proxy and CA apply:
+//! `curl -q -K -`, the URL and every header in a config on curl's stdin, so
+//! neither the credential nor a URL carrying it is on an argument list `ps`
+//! shows, and no ~/.curlrc is read. A header that starts with `@` (curl
+//! would read it from a file) or holds a line break is refused, exit 1.
 //! Exit codes: 1 error · 2 write without --allow-write · 3 credential unset · 4 residual.
 
 use crate::args::{Args, Flags};
@@ -103,31 +111,45 @@ pub fn main(argv: &[String]) -> i32 {
     let _ = std::fs::create_dir_all(&out_dir);
     let body_file = out_dir.join("body");
     let head_file = out_dir.join("headers");
-    let mut curl_args: Vec<String> = vec![
-        "-sS".into(),
-        "--max-time".into(),
-        "30".into(),
-        "-X".into(),
-        method.clone(),
-        "-o".into(),
-        body_file.to_string_lossy().to_string(),
-        "-D".into(),
-        head_file.to_string_lossy().to_string(),
-        "-w".into(),
-        "%{http_code}".into(),
-    ];
-    for h in &headers {
-        curl_args.push("-H".into());
-        curl_args.push(h.clone());
+    // The URL and the headers (the credential's carrier) go to curl in a
+    // config on its stdin, never on its argument list where `ps` shows
+    // them; `-q` first, so a ~/.curlrc cannot add `trace` or `verbose`.
+    // The body is no credential and stays an argument.
+    let mut config = String::from("silent\nshow-error\nmax-time = 30\n");
+    let mut cfg_line = |key: &str, value: &str| -> Result<(), String> {
+        config.push_str(&format!("{} = {}\n", key, curl_config_quote(value)?));
+        Ok(())
+    };
+    let config_ok: Result<(), String> = (|| {
+        cfg_line("request", &method)?;
+        cfg_line("url", &url)?;
+        cfg_line("output", &body_file.to_string_lossy())?;
+        cfg_line("dump-header", &head_file.to_string_lossy())?;
+        cfg_line("write-out", "%{http_code}")?;
+        for h in &headers {
+            if h.starts_with('@') {
+                return Err(
+                    "a header may not start with @ (curl would read it from a file)".to_string(),
+                );
+            }
+            cfg_line("header", h)?;
+        }
+        if args.get("body").is_some() {
+            cfg_line("header", "Content-Type: application/json")?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = config_ok {
+        let _ = std::fs::remove_dir_all(&out_dir);
+        return fail(&format!("the request cannot be written: {}", e), 1);
     }
+    let mut curl_args: Vec<String> = vec!["-q".into(), "-K".into(), "-".into()];
     if let Some(b) = args.get("body") {
-        curl_args.push("-H".into());
-        curl_args.push("Content-Type: application/json".into());
         curl_args.push("--data-binary".into());
         curl_args.push(b.to_string());
     }
-    curl_args.push(url.clone());
 
+    let secret = crate::scrub::Secret::new(credential.clone(), credential_value.clone());
     if args.has("dry-run") {
         let shown: Vec<String> = headers
             .iter()
@@ -141,22 +163,23 @@ pub fn main(argv: &[String]) -> i32 {
         println!(
             "probe (dry run): {} {}\n  headers: {}",
             method,
-            url,
+            secret.redact(&url),
             shown.join(" | ")
         );
         return 0;
     }
 
     let started = crate::now_iso();
-    let res = match Command::new("curl").args(&curl_args).output() {
+    let res = match run_curl(&curl_args, &config) {
         Ok(r) => r,
         Err(e) => return fail(&format!("curl failed: {}", e), 1),
     };
     if !res.status.success() {
+        // curl's error can quote the URL, and a query credential is in it.
         return fail(
             &format!(
                 "curl failed: {}",
-                String::from_utf8_lossy(&res.stderr).trim()
+                secret.redact(String::from_utf8_lossy(&res.stderr).trim())
             ),
             1,
         );
@@ -182,51 +205,66 @@ pub fn main(argv: &[String]) -> i32 {
         }
     };
 
-    let mut request_headers = obj();
-    for h in &headers {
-        let (name, rest) = h.split_once(':').unwrap_or((h, ""));
-        let val = rest.trim().to_string();
-        let stored = match (&credential, &credential_value) {
-            (Some(c), Some(v)) if val.contains(v.as_str()) => format!("{{$env.{}}}", c),
-            _ => val,
-        };
-        request_headers.insert(name.trim().to_string(), Value::from(stored));
-    }
-    let to_scrub = crate::json::object(vec![
-        ("url", Value::from(url.as_str())),
-        ("request_headers", Value::Object(request_headers)),
-        ("body", body),
+    // The credential becomes its variable wherever it was sent: a header
+    // keeps its scheme word around the template (the structural scrub alone
+    // would redact an `Authorization` value wholesale, and `fixtures` would
+    // then demand the redaction marker), a query value is the template.
+    // Everything else goes through the scrubber, the credential's spellings
+    // included.
+    let mut scrub = crate::scrub::Scrubbed::default();
+    let url_out = scrub.url(&url, &secret);
+    let request_headers: Vec<(String, String)> = headers
+        .iter()
+        .map(|h| {
+            let (name, rest) = h.split_once(':').unwrap_or((h, ""));
+            (name.trim().to_string(), rest.trim().to_string())
+        })
+        .collect();
+    let headers_out = scrub.headers(request_headers, &secret, "$.request_headers");
+    let body = scrub.value(&body, &secret, "$.body");
+    let request_body = match args.get("body").map(crate::json::parse) {
+        Some(Ok(b)) => scrub.value(&b, &secret, "$.request_body"),
+        _ => Value::Null,
+    };
+    // The credential itself must not survive anywhere, whatever the flags.
+    let written = crate::json::object(vec![
+        ("url", Value::from(url_out.as_str())),
+        ("headers", headers_out.clone()),
+        ("request_body", request_body.clone()),
+        ("body", body.clone()),
     ]);
-    let scrubbed = crate::scrub::scrub(&to_scrub, &[], "$");
-    if scrubbed.has_residual() && !args.has("allow-residual") {
+    if secret.found_in(&pretty(&written)) {
+        eprintln!(
+            "probe: refusing to write — the value of {} survived scrubbing; nothing was written",
+            credential.as_deref().unwrap_or("the credential")
+        );
+        return 4;
+    }
+    if !scrub.residual.is_empty() && !args.has("allow-residual") {
         eprintln!(
             "probe: refusing to write — {} value(s) still look like secrets after scrubbing:",
-            scrubbed.residual.len()
+            scrub.residual.len()
         );
-        for r in &scrubbed.residual {
+        for r in &scrub.residual {
             eprintln!("  {}: {}", r.path, r.sample);
         }
         eprintln!("probe: inspect them; re-run with --allow-residual if they are not credentials");
         return 4;
     }
 
-    let request_body = match args.get("body") {
-        Some(b) => crate::json::parse(b).unwrap_or(Value::Null),
-        None => Value::Null,
-    };
     let mut scrub_info = crate::json::object(vec![
-        ("replacements", Value::Object(scrubbed.replacements.clone())),
+        ("replacements", Value::Object(scrub.replacements.clone())),
         (
             "credential",
             credential.clone().map(Value::from).unwrap_or(Value::Null),
         ),
     ]);
-    if !scrubbed.residual.is_empty() {
+    if !scrub.residual.is_empty() {
         crate::json::set(
             &mut scrub_info,
             "residual_accepted",
             Value::Array(
-                scrubbed
+                scrub
                     .residual
                     .iter()
                     .map(|r| {
@@ -248,16 +286,8 @@ pub fn main(argv: &[String]) -> i32 {
             "request",
             crate::json::object(vec![
                 ("method", Value::from(method.as_str())),
-                (
-                    "url",
-                    get(&scrubbed.value, "url").cloned().unwrap_or(Value::Null),
-                ),
-                (
-                    "headers",
-                    get(&scrubbed.value, "request_headers")
-                        .cloned()
-                        .unwrap_or(Value::Null),
-                ),
+                ("url", Value::from(url_out.as_str())),
+                ("headers", headers_out),
                 ("body", request_body),
             ]),
         ),
@@ -269,12 +299,7 @@ pub fn main(argv: &[String]) -> i32 {
                     "content_type",
                     content_type.clone().map(Value::from).unwrap_or(Value::Null),
                 ),
-                (
-                    "body",
-                    crate::json::field(&scrubbed.value, "body")
-                        .cloned()
-                        .unwrap_or(Value::Null),
-                ),
+                ("body", body),
                 ("json", Value::Bool(body_is_json)),
             ]),
         ),
@@ -326,6 +351,9 @@ pub fn main(argv: &[String]) -> i32 {
         get_str(s, "kind") == Some("probe")
             && get_str(s, "base_url") == Some(origin.as_str())
             && get_str(s, "credential") == credential.as_deref()
+            // An entry with `cases` is `samples import`'s record of live
+            // runs (ADR 0155); a hand probe keeps its own.
+            && get(s, "cases").is_none()
     });
     let idx = match idx {
         Some(i) => i,
@@ -365,13 +393,13 @@ pub fn main(argv: &[String]) -> i32 {
     let summary = format!(
         "{} {} -> {} {}",
         method,
-        url,
+        secret.redact(&url_out),
         status,
         content_type.unwrap_or_default()
     )
     .trim()
     .to_string();
-    let reps: Vec<String> = scrubbed
+    let reps: Vec<String> = scrub
         .replacements
         .iter()
         .map(|(k, v)| format!("{}×{}", k, v))
@@ -397,4 +425,32 @@ pub fn main(argv: &[String]) -> i32 {
         );
     }
     0
+}
+
+/// `value` as a double-quoted curl config string: `\\` and `"` escaped, a
+/// value holding a line break refused (no header or URL can carry one).
+/// The same quoting `live-credential.sh`'s `live_cfg_quote` writes.
+pub fn curl_config_quote(value: &str) -> Result<String, String> {
+    if value.contains('\n') || value.contains('\r') {
+        return Err("a header or the URL holds a line break".to_string());
+    }
+    Ok(format!(
+        "\"{}\"",
+        value.replace('\\', "\\\\").replace('"', "\\\"")
+    ))
+}
+
+/// curl with `config` on its stdin.
+fn run_curl(args: &[String], config: &str) -> std::io::Result<std::process::Output> {
+    use std::io::Write;
+    let mut child = Command::new("curl")
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(config.as_bytes())?;
+    }
+    child.wait_with_output()
 }

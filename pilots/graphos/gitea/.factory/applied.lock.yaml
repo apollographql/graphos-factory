@@ -1,6 +1,6 @@
 contract_version: 1
 schema: gitea.graphql
-written_at: "2026-12-07T19:40:10.562Z"
+written_at: "2026-12-03T20:53:11.867Z"
 written_by: "graphos-factory 0.11.0"
 spans:
   header: "5b71af0eb465c1eb5df9ff11d3dff3a9a2b287a672776ee16f0eec06733d2d58"
@@ -25,14 +25,16 @@ spans:
   "get:/repos/{owner}/{repo}/issues/{index}": "52cdcbe63e30e611c1b7d9cead2dc0e29d0e9f208c82d14190b6155602411d06"
   "get:/user": a75472b353c8a87ffcc458bd1e07cf3345af31817bfda00ef3ad8876c4b6af64
   "get:/users/{username}": "213dc30ebcefdfc7d53ebc579f07c4f60fd838478b1ddf2af6d018eaa242b940"
+  "type:Gitea_DeletionResult": c59a360113956b73c0d31dce54670f0d1c5ed8618e50c03fdc1fd045652bbc71
   "post:/repos/{owner}/{repo}/issues": "582ddd9a7d7d812f576eeb001a62c5d678467d88234244dd35af8413cde1d39f"
+  "delete:/repos/{owner}/{repo}/issues/{index}": afcf58c525137ee74d57f15d454bd1376a41b2086cb9d38b316c73c85d32509d
 inventory: "00add9b6cf73f80e3c25810fb1dd94eb6429507b470d54b207ab9119bec35678"
 sources:
   swagger.json: a876b780af2cab2507d51b186bd724ed72fe22f361a76f1b2650de7d56b1afd8
 provenance:
-  recorded_at: "2026-12-07T19:40:10.620Z"
+  recorded_at: "2026-12-03T20:53:11.934Z"
   skill:
-    revision: f07dfcabf0879c49fd2bf730c0890c5a2aeca6e8
+    revision: b6b4a96c6efe718906a1d06647462f1fe575708a
     dirty: false
     source: "--skill-dir"
   authoring_agent:
@@ -41,7 +43,7 @@ provenance:
   binary:
     name: graphos-factory
     version: "0.11.0"
-    revision: f07dfcabf0879c49fd2bf730c0890c5a2aeca6e8
+    revision: b6b4a96c6efe718906a1d06647462f1fe575708a
     dirty: false
     rustc: "rustc 1.97.1 (8bab26f4f 2026-07-14)"
     target: aarch64-apple-darwin
@@ -55,6 +57,15 @@ provenance:
     ".factory/decisions.json":
       sha256: fd4507d246a470b930c63b53df99ae3e77c3bcf16be4e0c56eb185cab1e561a7
       bytes: 44769
+    ".factory/decisions/D-gihfnk-approve-the-live-write-plan.json":
+      sha256: "3d280e8360eeb50190be79d0006281dc9b6d92eccf50cd548ae0970b6024873a"
+      bytes: 664
+    ".factory/decisions/D-mwcjls-select-delete-issue-as-the-cleanup-of.json":
+      sha256: "3284252c8c10d219d5dc093e9f5df4bc089a0be46e19eeda9ac8b0380531143a"
+      bytes: 1284
+    ".factory/decisions/D-pd1n3v-live-write-target-the-ci-gitea.json":
+      sha256: "5eaea3ada1490284f05da68f33f02231c9e285e976a0a92928ee2baa194e0884"
+      bytes: 663
     ".factory/findings.json":
       sha256: "2111b49d22ce10b0e2b8d13de4897130cf70e6d3024f47692d4587a12d77e540"
       bytes: 1361
@@ -65,8 +76,8 @@ provenance:
       sha256: d19ec9a7d9c495203a56e0527567f262369ade132f70236efc5484f387438de0
       bytes: 4793
     ".factory/selection.yaml":
-      sha256: ccec3de6b696ad02c2f9308e8321adb59a2c6215be455af4113b52621d6b89c4
-      bytes: 54545
+      sha256: "6b1b73224ca484a25ac18bcef16f8745af5387cab6d7ebf17b68392f911639fa"
+      bytes: 55632
     ".factory/sources.lock.yaml":
       sha256: ea83b9d901dfefa74ce4f43bf556ceb42a3b4944bcc22136365d949c362d12aa
       bytes: 2826
@@ -84,8 +95,8 @@ provenance:
       sha256: ad1b584b037c5ea7b22aa4af848a26d5330000ec1c61b70e0e849c30e647e54a
       bytes: 8646
     gitea.graphql:
-      sha256: "7561193915b73cdb38765d8a918997a41c982c96ff3fd9728de5d9e8258b4bee"
-      bytes: 34898
+      sha256: "84131aa42332861c6ed662126623d9cc958d8e18974fd30083d9e5300e86976f"
+      bytes: 35669
     supergraph.yaml:
       sha256: df02a87032386bb3230810120dd352ffa6a86851edd27e7c4f128e6d48ce72d5
       bytes: 120
@@ -146,6 +157,24 @@ provenance:
     tests/cases/current_user.graphql:
       sha256: "835b2c3c836f8b2be3e735895def9ba2b9f48d06e8a487b7696a9b62ab0eec2f"
       bytes: 340
+    tests/cases/delete_issue.expected.json:
+      sha256: f93ff3f6829e1ea161fd13009d14b3a4f9a5b9f061d4d891c6dc014287ae447e
+      bytes: 75
+    tests/cases/delete_issue.graphql:
+      sha256: "927572baf235695f9ca1a4dcfb3223546efa508dacfaee9ad8075a6e11da6ea1"
+      bytes: 279
+    tests/cases/delete_issue_403.expected.json:
+      sha256: b585cf0ed95f633b3e05a15baa79f87b277ccf1e5275d0ee5ae84aaf08642563
+      bytes: 412
+    tests/cases/delete_issue_403.graphql:
+      sha256: "0bf524625a432a9aadcd31260f8227d3a00742c230ebdf790aeb292e6b30f771"
+      bytes: 733
+    tests/cases/delete_issue_404.expected.json:
+      sha256: e718700e2fee9ced9d3b440290fbeef43b01d5f0af3d8051633880e726c6c739
+      bytes: 412
+    tests/cases/delete_issue_404.graphql:
+      sha256: "2d8a057eb0ba0fc709e915aadd2c594b8f584b013dd355418f25c2c289fa0ff8"
+      bytes: 733
     tests/cases/issue.expected.json:
       sha256: f5445c30c9e5423ba48604ce5fe3ae6b0cc49a5c5803b886c34f1ba288013ee2
       bytes: 1689
@@ -251,6 +280,15 @@ provenance:
     tests/fixtures/mappings/current_user.json:
       sha256: d5b1d18eea003b05db56f0817cc5eaf18ec366315f018d04493541efbf7d7d3b
       bytes: 1005
+    tests/fixtures/mappings/delete_issue.json:
+      sha256: "43c19ce0e06499d96a3ffd9921b8e35f30ee8a3a4fc8207c7cffccf916c5edd5"
+      bytes: 235
+    tests/fixtures/mappings/delete_issue_403.json:
+      sha256: e358afc8a479cb737529d5ad0430487d189f1712323a0e44bd174c5ce5f1f4d9
+      bytes: 446
+    tests/fixtures/mappings/delete_issue_404.json:
+      sha256: e673b36a08829222aad267e68425658eecd73450683749f9fe3156d734c9ee1e
+      bytes: 446
     tests/fixtures/mappings/issue.json:
       sha256: "9dd848127a1368308059813e9a1ee1a684cdb30b572f25429955a0d614060210"
       bytes: 2096
@@ -291,17 +329,23 @@ provenance:
       sha256: "31c0872ccffe277598cdc821893444db79e656b15df3e8d16502ef7a026087ea"
       bytes: 320
     tests/gitea.connector.yaml:
-      sha256: fdd3259877c55b0537e3c5e8315c7448c823b920837fad26c803f1687a51312a
-      bytes: 47336
+      sha256: "6027e0ec05d458fc7fdce1c34ab86810559932487d3a4f36f545c8ebcd32b79d"
+      bytes: 47841
     tests/live.yaml:
-      sha256: "5d9426f99c8fe7db3cde3ddd0d8fff4326ec0a34f67a4d9d62e18bca0a60f834"
-      bytes: 3731
+      sha256: e2956ad8df9089d241a6a1accba96a49b0ccfbaeffc83a88d1f460e0710a1b98
+      bytes: 5383
     tests/live/create_issue.graphql:
       sha256: "1f7dc5471efae1b10957264006f735f8508d3a939ef6a4463f04ee96df502eb6"
       bytes: 249
+    tests/live/created_issue.graphql:
+      sha256: "391196fc26f1930818f098fc1641984d5771768408134deccaf30b9ee0fc1322"
+      bytes: 129
     tests/live/current_user.graphql:
       sha256: "9b306cbc004e739a308240fcf3c8025971065b014afe13f4c84695293b4500db"
       bytes: 79
+    tests/live/delete_issue.graphql:
+      sha256: "5b24612a3c20537b7c244b92af068539cf840c592e42681ce770c6223adaa075"
+      bytes: 119
     tests/live/issue.graphql:
       sha256: "6e6d9d560660331eda66cdb538e9ddefce28302db50a0b0b7163235a3732b841"
       bytes: 177

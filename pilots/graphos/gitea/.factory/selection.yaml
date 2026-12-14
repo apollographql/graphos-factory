@@ -275,7 +275,12 @@ operations:
   "get:/repos/{owner}/{repo}/issues/comments/{id}/reactions": { include: false, reason: "pilot scope (D-0001)" }
   "post:/repos/{owner}/{repo}/issues/comments/{id}/reactions": { include: false, reason: "pilot scope (D-0001)" }
   "delete:/repos/{owner}/{repo}/issues/comments/{id}/reactions": { include: false, reason: "pilot scope (D-0001)" }
-  "delete:/repos/{owner}/{repo}/issues/{index}": { include: false, reason: "pilot scope (D-0001)" }
+  "delete:/repos/{owner}/{repo}/issues/{index}":
+    response:
+      envelope: null   # a 204 with no body
+      confirmed: true
+    include: true
+    graphql: { root: mutation, name: deleteIssue }   # the live issue lifecycle's cleanup (D-mwcjls)
   "patch:/repos/{owner}/{repo}/issues/{index}": { include: false, reason: "pilot scope (D-0001)" }
   "get:/repos/{owner}/{repo}/issues/{index}/assets": { include: false, reason: "pilot scope (D-0001)" }
   "post:/repos/{owner}/{repo}/issues/{index}/assets": { include: false, reason: "unsupported: request body is multipart/form-data; Apollo Connectors send JSON or form bodies" }
@@ -713,6 +718,22 @@ waivers:
     reason: "The empty-segment GET /users/ the router sends for a null owner; the null guard maps the answer to a null ownerUser but does not skip the request. No operation describes it. The body is what the seeded Gitea 1.25.0 answered with curl on 2026-09-30 (404, text/plain) (D-0018)."
     decision: D-0018
     until: "never: a null owner always sends this request, and no spec operation describes an empty segment"
+  - where: tests/fixtures/mappings/delete_issue.json
+    status: unchecked
+    reason: "Gitea answers a delete with 204 and no body, so there is no response shape to compare; the e2e case asserts the field answers success"
+    decision: D-mwcjls
+  - where: tests/fixtures/mappings/delete_issue_403.json
+    status: unchecked
+    reason: "Gitea documents no 403 body for an issue delete; the e2e case asserts the error mapping"
+    decision: D-mwcjls
+  - where: tests/fixtures/mappings/delete_issue_404.json
+    status: unchecked
+    reason: "Gitea documents no 404 body for an issue delete; the e2e case asserts the error mapping"
+    decision: D-mwcjls
+  - where: "tests/gitea.connector.yaml#gitea_deleteIssue sends DELETE to the issue's path and answers success"
+    status: unchecked
+    reason: "the spec documents no response body for a 204; the unit entry asserts the request and the constant success mapping"
+    decision: D-mwcjls
 # ── Relationship fields ───────────────────────────────────────────────────
 # RepositoryMeta.owner is the owner's login; the inventory's fact matched it
 # to get:/packages/{owner} (a list route), so the entry names the by-id read

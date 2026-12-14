@@ -67,6 +67,267 @@ pub struct NullHandling {
     pub behavior: String,
 }
 
+/// Where a live run may write (`decisions add --write-target`): the
+/// `writes.target` kind tests/live.yaml declares, the API host (`host[:port]`)
+/// and the identity value the identity case must read, `None` when the
+/// binding is the host alone. Read only on a record the user resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteTarget {
+    pub kind: String,
+    pub host: String,
+    pub identity: Option<String>,
+}
+
+impl WriteTarget {
+    /// `host-only` or `identity <value>`, for a message.
+    pub fn binding(&self) -> String {
+        match &self.identity {
+            Some(v) => format!("identity {}", v),
+            None => "host only".to_string(),
+        }
+    }
+}
+
+/// Parse `kind|host|identity:VALUE` or `kind|host|host-only`.
+pub fn parse_write_target(spec: &str) -> Result<WriteTarget, String> {
+    let parts: Vec<&str> = spec.splitn(3, '|').collect();
+    let [kind, host, binding] = parts[..] else {
+        return Err(format!(
+            "--write-target expects kind|host|identity:VALUE or kind|host|host-only, got {:?}",
+            spec
+        ));
+    };
+    if !["sandbox", "scratch"].contains(&kind) {
+        return Err(format!(
+            "--write-target {:?}: kind must be sandbox or scratch, got {:?}",
+            spec, kind
+        ));
+    }
+    let host = host.trim().to_ascii_lowercase();
+    if host.is_empty() || host.contains(|c: char| c.is_whitespace() || "/@?#".contains(c)) {
+        return Err(format!(
+            "--write-target {:?}: host is host[:port] as the base URL names it, with no scheme or path (127.0.0.1:3000, api.example.com)",
+            spec
+        ));
+    }
+    let identity = if binding == "host-only" {
+        None
+    } else if let Some(v) = binding.strip_prefix("identity:") {
+        if v.trim().is_empty() {
+            return Err(format!(
+                "--write-target {:?}: identity: names no value",
+                spec
+            ));
+        }
+        Some(v.to_string())
+    } else {
+        return Err(format!(
+            "--write-target {:?}: the third part is identity:VALUE (what the identity case reads) or host-only (the API has no identity operation), got {:?}",
+            spec, binding
+        ));
+    };
+    Ok(WriteTarget {
+        kind: kind.to_string(),
+        host,
+        identity,
+    })
+}
+
+/// Whether `hash` is a plan hash: 64 lower-case hex digits.
+pub fn check_plan_hash(hash: &str) -> Result<(), String> {
+    if hash.len() == 64
+        && hash
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "--write-plan {:?}: a plan hash is the 64 lower-case hex digits `live.sh --writes --dry-run` prints",
+            hash
+        ))
+    }
+}
+
+/// The side-effect kinds tests/live.yaml's `effects:` and a `--write-effect`
+/// record name.
+pub const EFFECT_KINDS: [&str; 3] = ["external", "irreversible", "residue"];
+
+/// One side-effecting operation a live run may send (`decisions add
+/// --write-effect`): the selected operation, the kind of effect, and the
+/// literal arguments the user agreed to, by argument path (`owner`,
+/// `input.body`, `ids.0`). Read only on a record the user resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteEffect {
+    pub operation: String,
+    pub effect: String,
+    pub arguments: Vec<(String, String)>,
+}
+
+/// Parse `OPERATION|EFFECT` and each `PATH=VALUE`.
+pub fn parse_write_effect(spec: &str, arguments: &[String]) -> Result<WriteEffect, String> {
+    let Some((operation, effect)) = spec.rsplit_once('|') else {
+        return Err(format!(
+            "--write-effect expects OPERATION|EFFECT (a selected operation, then external, irreversible or residue), got {:?}",
+            spec
+        ));
+    };
+    let operation = operation.trim();
+    if operation.is_empty() {
+        return Err(format!("--write-effect {:?}: names no operation", spec));
+    }
+    if !EFFECT_KINDS.contains(&effect) {
+        return Err(format!(
+            "--write-effect {:?}: the effect is external, irreversible or residue, got {:?}",
+            spec, effect
+        ));
+    }
+    let mut out: Vec<(String, String)> = Vec::new();
+    for a in arguments {
+        let Some((path, value)) = a.split_once('=') else {
+            return Err(format!(
+                "--effect-argument expects PATH=VALUE (an argument path, then the literal the operation is sent with), got {:?}",
+                a
+            ));
+        };
+        if path.trim().is_empty() || path.contains(char::is_whitespace) {
+            return Err(format!(
+                "--effect-argument {:?}: the path is an argument name, with `.` into an input object or a list (owner, input.body, ids.0)",
+                a
+            ));
+        }
+        if let Some((_, other)) = out.iter().find(|(p, _)| p == path) {
+            if other != value {
+                return Err(format!(
+                    "--effect-argument {:?}: {} already has the value {:?}; one record names one value per argument",
+                    a, path, other
+                ));
+            }
+            continue;
+        }
+        out.push((path.to_string(), value.to_string()));
+    }
+    out.sort();
+    Ok(WriteEffect {
+        operation: operation.to_string(),
+        effect: effect.to_string(),
+        arguments: out,
+    })
+}
+
+/// The two choices a record carrying a write target, a plan hash or a write effect has,
+/// and the only answer that counts as consent.
+pub const CONSENT_APPROVE: &str = "approve";
+pub const CONSENT_REJECT: &str = "reject";
+
+/// The write consent the decision log holds. Only a record that is
+/// `resolved` with `resolution.by: user` and `chosen: [approve]` counts; the others are listed so a
+/// refusal can say why they did not.
+#[derive(Debug, Default)]
+pub struct WriteConsent {
+    /// (decision id, target) from user-resolved records.
+    pub targets: Vec<(String, WriteTarget)>,
+    /// (decision id, hash) from user-resolved records.
+    pub approved: Vec<(String, String)>,
+    /// (decision id, effect) from user-resolved records.
+    pub effects: Vec<(String, WriteEffect)>,
+    /// Records that carry a target, a hash or an effect but do not count,
+    /// with why.
+    pub ignored: Vec<(String, String)>,
+}
+
+fn write_target_of(rec: &Value) -> Option<WriteTarget> {
+    let t = json::get(rec, "write_target")?;
+    Some(WriteTarget {
+        kind: json::get_str(t, "kind")?.to_string(),
+        host: json::get_str(t, "host")?.to_ascii_lowercase(),
+        identity: json::get_str(t, "identity").map(str::to_string),
+    })
+}
+
+fn write_effect_of(rec: &Value) -> Option<WriteEffect> {
+    let e = json::get(rec, "write_effect")?;
+    let mut arguments: Vec<(String, String)> = json::get_obj(e, "arguments")
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string())))
+        .collect();
+    arguments.sort();
+    Some(WriteEffect {
+        operation: json::get_str(e, "operation")?.to_string(),
+        effect: json::get_str(e, "effect")?.to_string(),
+        arguments,
+    })
+}
+
+/// Read every write target, approved plan hash and approved side effect
+/// from `doc`.
+pub fn write_consent(doc: &Value) -> WriteConsent {
+    let mut out = WriteConsent::default();
+    for rec in json::get_arr(doc, "decisions").into_iter().flatten() {
+        let target = write_target_of(rec);
+        let hash = json::get_str(rec, "write_plan_hash").map(str::to_string);
+        let effect = write_effect_of(rec);
+        if target.is_none() && hash.is_none() && effect.is_none() {
+            continue;
+        }
+        let id = json::get_str(rec, "id").unwrap_or("D-????").to_string();
+        let status = json::get_str(rec, "status").unwrap_or("open");
+        let by = json::get(rec, "resolution").and_then(|r| json::get_str(r, "by"));
+        if status != "resolved" {
+            out.ignored.push((
+                id,
+                format!(
+                    "it is {} (never resolved, or reopened), so the user has not approved it",
+                    status
+                ),
+            ));
+            continue;
+        }
+        let chosen =
+            json::strings(json::get(rec, "resolution").and_then(|r| json::get(r, "chosen")));
+        if chosen != [CONSENT_APPROVE] {
+            out.ignored.push((
+                id,
+                if chosen.iter().any(|c| c == CONSENT_REJECT) {
+                    "the user chose reject".to_string()
+                } else {
+                    format!(
+                        "its answer is not `{}` (chosen: {})",
+                        CONSENT_APPROVE,
+                        if chosen.is_empty() {
+                            "nothing".to_string()
+                        } else {
+                            chosen.join(", ")
+                        }
+                    )
+                },
+            ));
+            continue;
+        }
+        if by != Some("user") {
+            out.ignored.push((
+                id,
+                format!(
+                    "it was resolved by {}, not by the user",
+                    by.unwrap_or("nobody named")
+                ),
+            ));
+            continue;
+        }
+        if let Some(t) = target {
+            out.targets.push((id.clone(), t));
+        }
+        if let Some(h) = hash {
+            out.approved.push((id.clone(), h));
+        }
+        if let Some(e) = effect {
+            out.effects.push((id, e));
+        }
+    }
+    out
+}
+
 /// How an open decision was settled. Recorded by the user (a button or typed
 /// answer) or by the agent codifying a judgement call it already made.
 #[derive(Default)]
@@ -110,6 +371,14 @@ pub struct NewDecision {
     /// Decisions whose answer this one changes where their `affects`
     /// overlap.
     pub amends: Vec<String>,
+    /// Where a live run may write; read only once the user resolves it.
+    pub write_target: Option<WriteTarget>,
+    /// An approved live write plan's hash; read only once the user resolves
+    /// it.
+    pub write_plan_hash: Option<String>,
+    /// A side-effecting operation a live run may send; read only once the
+    /// user resolves it.
+    pub write_effect: Option<WriteEffect>,
 }
 
 /// Whether `direction` and `reason` are a spelling `decisions.schema.json`
@@ -947,6 +1216,32 @@ pub fn add(doc: &mut Value, new: NewDecision) -> Result<String, String> {
             "foreign_types".into(),
             Value::from(dedup(new.foreign_types)),
         );
+    }
+    if let Some(t) = new.write_target {
+        let mut m = json::obj();
+        m.insert("kind".into(), Value::from(t.kind));
+        m.insert("host".into(), Value::from(t.host));
+        match t.identity {
+            Some(v) => m.insert("identity".into(), Value::from(v)),
+            None => m.insert("host_only".into(), Value::Bool(true)),
+        };
+        rec.insert("write_target".into(), Value::Object(m));
+    }
+    if let Some(h) = new.write_plan_hash {
+        rec.insert("write_plan_hash".into(), Value::from(h));
+    }
+    if let Some(e) = new.write_effect {
+        let mut m = json::obj();
+        m.insert("operation".into(), Value::from(e.operation));
+        m.insert("effect".into(), Value::from(e.effect));
+        if !e.arguments.is_empty() {
+            let mut a = json::obj();
+            for (k, v) in e.arguments {
+                a.insert(k, Value::from(v));
+            }
+            m.insert("arguments".into(), Value::Object(a));
+        }
+        rec.insert("write_effect".into(), Value::Object(m));
     }
     if let Some(Value::Array(items)) = doc.get_mut("decisions") {
         items.push(Value::Object(rec));

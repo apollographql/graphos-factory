@@ -61,6 +61,21 @@
                 "required": [
                   "foreign_types"
                 ]
+              },
+              {
+                "required": [
+                  "write_target"
+                ]
+              },
+              {
+                "required": [
+                  "write_plan_hash"
+                ]
+              },
+              {
+                "required": [
+                  "write_effect"
+                ]
               }
             ]
           }
@@ -212,6 +227,46 @@
           "pattern": "\\S"
         }
       }
+    },
+    "write_target": {
+      "description": "Where a live run may write: the target kind tests/live.yaml declares, the API host (host[:port], as the real base URL names it) and the identity value the identity case must read, or host_only when the API has no identity operation and the binding is the host alone. Read only on a record resolved by the user.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "host"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "sandbox",
+            "scratch"
+          ]
+        },
+        "host": {
+          "type": "string",
+          "pattern": "^[^\\s/@?#]+$"
+        },
+        "identity": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "host_only": {
+          "const": true
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "identity"
+          ]
+        },
+        {
+          "required": [
+            "host_only"
+          ]
+        }
+      ]
     },
     "choice": {
       "type": "object",
@@ -369,6 +424,17 @@
             "$ref": "#/$defs/null_handling"
           }
         },
+        "write_target": {
+          "$ref": "#/$defs/write_target"
+        },
+        "write_plan_hash": {
+          "description": "The sha256 of a live write plan (`live.sh --writes --dry-run`) the user approved. Read only on a record resolved by the user. Directory shape only.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "write_effect": {
+          "$ref": "#/$defs/write_effect"
+        },
         "foreign_types": {
           "description": "GraphQL type names another subgraph owns, which this schema declares under the owner's exact name: a reference stub or an extension of the owner's entity. Read only on a resolved record, and only by a target that honours it. Directory shape only.",
           "type": "array",
@@ -440,6 +506,38 @@
         },
         "decision": {
           "$ref": "#/$defs/decision"
+        }
+      }
+    },
+    "write_effect": {
+      "description": "One side-effecting operation a live run may send (`live.sh --writes --side-effects`): the selected operation, the kind of effect tests/live.yaml's `effects:` entry declares for it, and the literal arguments the user agreed to, each by its argument path. A case is covered when every literal it sends is named here. Read only on a record resolved by the user.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "effect"
+      ],
+      "properties": {
+        "operation": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "effect": {
+          "enum": [
+            "external",
+            "irreversible",
+            "residue"
+          ]
+        },
+        "arguments": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^\\S+$"
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
         }
       }
     }

@@ -1,0 +1,327 @@
+{
+  "requests" : [ {
+    "id" : "c138f116-a708-4f67-b1f8-6dd8031c3b9f",
+    "request" : {
+      "url" : "/version",
+      "absoluteUrl" : "http://127.0.0.1:18432/version",
+      "method" : "GET",
+      "clientIp" : "127.0.0.1",
+      "headers" : {
+        "Host" : "127.0.0.1:18432",
+        "User-Agent" : "curl/8.7.1",
+        "Accept" : "*/*",
+        "Authorization" : "token abc"
+      },
+      "cookies" : { },
+      "browserProxyRequest" : false,
+      "loggedDate" : 1794859631797,
+      "bodyAsBase64" : "",
+      "body" : "",
+      "protocol" : "HTTP/1.1",
+      "scheme" : "http",
+      "host" : "127.0.0.1",
+      "port" : 18432,
+      "loggedDateString" : "2026-11-16T20:07:11.797Z",
+      "queryParams" : { },
+      "formParams" : { }
+    },
+    "responseDefinition" : {
+      "status" : 200,
+      "proxyBaseUrl" : "http://127.0.0.1:18431/api/v1"
+    },
+    "response" : {
+      "status" : 500,
+      "bodyAsBase64" : "TmV0d29yayBmYWlsdXJlIHRyeWluZyB0byBtYWtlIGEgcHJveGllZCByZXF1ZXN0IGZyb20gV2lyZU1vY2sgdG8gaHR0cDovLzEyNy4wLjAuMToxODQzMS9hcGkvdjEvdmVyc2lvbg0KQ29ubmVjdCB0byBodHRwOi8vMTI3LjAuMC4xOjE4NDMxIGZhaWxlZDogQ29ubmVjdGlvbiByZWZ1c2Vk",
+      "body" : "Network failure trying to make a proxied request from WireMock to http://127.0.0.1:18431/api/v1/version\r\nConnect to http://127.0.0.1:18431 failed: Connection refused"
+    },
+    "wasMatched" : true,
+    "timing" : {
+      "addedDelay" : 0,
+      "processTime" : 3,
+      "responseSendTime" : 0,
+      "serveTime" : 3,
+      "totalTime" : 3
+    },
+    "subEvents" : [ ],
+    "stubMapping" : {
+      "id" : "337bea2b-bcec-4f2c-904c-3ce94fd393c2",
+      "request" : {
+        "urlPattern" : ".*",
+        "method" : "ANY"
+      },
+      "response" : {
+        "status" : 200,
+        "proxyBaseUrl" : "http://127.0.0.1:18431/api/v1"
+      },
+      "uuid" : "337bea2b-bcec-4f2c-904c-3ce94fd393c2",
+      "priority" : 10
+    }
+  }, {
+    "id" : "ca63579e-1eb2-48cf-8c81-43cbed3ca454",
+    "request" : {
+      "url" : "/user",
+      "absoluteUrl" : "http://127.0.0.1:18432/user",
+      "method" : "GET",
+      "clientIp" : "127.0.0.1",
+      "headers" : {
+        "Host" : "127.0.0.1:18432",
+        "User-Agent" : "curl/8.7.1",
+        "Accept" : "*/*"
+      },
+      "cookies" : { },
+      "browserProxyRequest" : false,
+      "loggedDate" : 1794859626859,
+      "bodyAsBase64" : "",
+      "body" : "",
+      "protocol" : "HTTP/1.1",
+      "scheme" : "http",
+      "host" : "127.0.0.1",
+      "port" : 18432,
+      "loggedDateString" : "2026-11-16T20:07:06.859Z",
+      "queryParams" : { },
+      "formParams" : { }
+    },
+    "responseDefinition" : {
+      "status" : 200,
+      "proxyBaseUrl" : "http://127.0.0.1:18431/api/v1"
+    },
+    "response" : {
+      "status" : 200,
+      "headers" : {
+        "Server" : "BaseHTTP/0.6 Python/3.14.4",
+        "Content-Length" : "56",
+        "Date" : "Mon, 16 Nov 2026 20:07:06 GMT",
+        "Content-Type" : "application/json;charset=utf-8"
+      },
+      "bodyAsBase64" : "eyJsb2dpbiI6ICJmaXh0dXJlIiwgImVtYWlsIjogImZpeHR1cmVAY29ycC5leGFtcGxlLmlvIn0=",
+      "body" : "{\"login\": \"fixture\", \"email\": \"fixture@corp.example.io\"}"
+    },
+    "wasMatched" : true,
+    "timing" : {
+      "addedDelay" : 0,
+      "processTime" : 1,
+      "responseSendTime" : 0,
+      "serveTime" : 1,
+      "totalTime" : 1
+    },
+    "subEvents" : [ ],
+    "stubMapping" : {
+      "id" : "337bea2b-bcec-4f2c-904c-3ce94fd393c2",
+      "request" : {
+        "urlPattern" : ".*",
+        "method" : "ANY"
+      },
+      "response" : {
+        "status" : 200,
+        "proxyBaseUrl" : "http://127.0.0.1:18431/api/v1"
+      },
+      "uuid" : "337bea2b-bcec-4f2c-904c-3ce94fd393c2",
+      "priority" : 10
+    }
+  }, {
+    "id" : "d683ca2b-463b-4630-a795-79c6a5570fcd",
+    "request" : {
+      "url" : "/repos/fixture/fixture-repo/issues",
+      "absoluteUrl" : "http://127.0.0.1:18432/repos/fixture/fixture-repo/issues",
+      "method" : "POST",
+      "clientIp" : "127.0.0.1",
+      "headers" : {
+        "Host" : "127.0.0.1:18432",
+        "User-Agent" : "curl/8.7.1",
+        "Accept" : "*/*",
+        "Content-Type" : "application/json",
+        "Content-Length" : "33"
+      },
+      "cookies" : { },
+      "browserProxyRequest" : false,
+      "loggedDate" : 1794859626841,
+      "bodyAsBase64" : "eyJ0aXRsZSI6IkxpdmUgc21va2UiLCJib2R5IjoieCJ9",
+      "body" : "{\"title\":\"Live smoke\",\"body\":\"x\"}",
+      "protocol" : "HTTP/1.1",
+      "scheme" : "http",
+      "host" : "127.0.0.1",
+      "port" : 18432,
+      "loggedDateString" : "2026-11-16T20:07:06.841Z",
+      "queryParams" : { },
+      "formParams" : { }
+    },
+    "responseDefinition" : {
+      "status" : 200,
+      "proxyBaseUrl" : "http://127.0.0.1:18431/api/v1"
+    },
+    "response" : {
+      "status" : 201,
+      "headers" : {
+        "Server" : "BaseHTTP/0.6 Python/3.14.4",
+        "Content-Length" : "36",
+        "Date" : "Mon, 16 Nov 2026 20:07:06 GMT",
+        "Content-Type" : "application/json;charset=utf-8"
+      },
+      "bodyAsBase64" : "eyJudW1iZXIiOiAyLCAidGl0bGUiOiAiTGl2ZSBzbW9rZSJ9",
+      "body" : "{\"number\": 2, \"title\": \"Live smoke\"}"
+    },
+    "wasMatched" : true,
+    "timing" : {
+      "addedDelay" : 0,
+      "processTime" : 3,
+      "responseSendTime" : 0,
+      "serveTime" : 3,
+      "totalTime" : 3
+    },
+    "subEvents" : [ ],
+    "stubMapping" : {
+      "id" : "337bea2b-bcec-4f2c-904c-3ce94fd393c2",
+      "request" : {
+        "urlPattern" : ".*",
+        "method" : "ANY"
+      },
+      "response" : {
+        "status" : 200,
+        "proxyBaseUrl" : "http://127.0.0.1:18431/api/v1"
+      },
+      "uuid" : "337bea2b-bcec-4f2c-904c-3ce94fd393c2",
+      "priority" : 10
+    }
+  }, {
+    "id" : "28ec9a06-aeba-43c9-bf69-30b81b4f4b32",
+    "request" : {
+      "url" : "/repos/search?q=fixture&limit=5",
+      "absoluteUrl" : "http://127.0.0.1:18432/repos/search?q=fixture&limit=5",
+      "method" : "GET",
+      "clientIp" : "127.0.0.1",
+      "headers" : {
+        "Host" : "127.0.0.1:18432",
+        "User-Agent" : "curl/8.7.1",
+        "Accept" : "*/*",
+        "Authorization" : "token s3cretFixtureToken0123456789abcdefABCDEF",
+        "Accept-Encoding" : "gzip"
+      },
+      "cookies" : { },
+      "browserProxyRequest" : false,
+      "loggedDate" : 1794859626819,
+      "bodyAsBase64" : "",
+      "body" : "",
+      "protocol" : "HTTP/1.1",
+      "scheme" : "http",
+      "host" : "127.0.0.1",
+      "port" : 18432,
+      "loggedDateString" : "2026-11-16T20:07:06.819Z",
+      "queryParams" : {
+        "q" : {
+          "key" : "q",
+          "values" : [ "fixture" ]
+        },
+        "limit" : {
+          "key" : "limit",
+          "values" : [ "5" ]
+        }
+      },
+      "formParams" : { }
+    },
+    "responseDefinition" : {
+      "status" : 200,
+      "proxyBaseUrl" : "http://127.0.0.1:18431/api/v1"
+    },
+    "response" : {
+      "status" : 200,
+      "headers" : {
+        "Server" : "BaseHTTP/0.6 Python/3.14.4",
+        "Content-Encoding" : "gzip",
+        "Content-Length" : "79",
+        "Date" : "Mon, 16 Nov 2026 20:07:06 GMT",
+        "Content-Type" : "application/json;charset=utf-8"
+      },
+      "bodyAsBase64" : "H4sIAAAAAAAC/6tWys9WslIoKSpN1VFQSkksSQTyoquVMlOAtCFQKK00Jyc+LzE3FchXSsusKCktStWH0rpFqQX5SrWxtQCJi5nCRgAAAA==",
+      "body" : "\u001F�\b\u0000\u0000\u0000\u0000\u0000\u0002��V��V�R()*M�QPJI,I\u0004򢫕2S��!P(�4''>/17\u0015�WJˬ()-JՇҺE�\u0005�J���\u0000����F\u0000\u0000\u0000"
+    },
+    "wasMatched" : true,
+    "timing" : {
+      "addedDelay" : 0,
+      "processTime" : 1,
+      "responseSendTime" : 0,
+      "serveTime" : 1,
+      "totalTime" : 1
+    },
+    "subEvents" : [ ],
+    "stubMapping" : {
+      "id" : "337bea2b-bcec-4f2c-904c-3ce94fd393c2",
+      "request" : {
+        "urlPattern" : ".*",
+        "method" : "ANY"
+      },
+      "response" : {
+        "status" : 200,
+        "proxyBaseUrl" : "http://127.0.0.1:18431/api/v1"
+      },
+      "uuid" : "337bea2b-bcec-4f2c-904c-3ce94fd393c2",
+      "priority" : 10
+    }
+  }, {
+    "id" : "a758ba68-d7f7-4931-9f01-8875819d4f46",
+    "request" : {
+      "url" : "/version",
+      "absoluteUrl" : "http://127.0.0.1:18432/version",
+      "method" : "GET",
+      "clientIp" : "127.0.0.1",
+      "headers" : {
+        "Host" : "127.0.0.1:18432",
+        "User-Agent" : "curl/8.7.1",
+        "Accept" : "*/*",
+        "Authorization" : "token s3cretFixtureToken0123456789abcdefABCDEF"
+      },
+      "cookies" : { },
+      "browserProxyRequest" : false,
+      "loggedDate" : 1794859626770,
+      "bodyAsBase64" : "",
+      "body" : "",
+      "protocol" : "HTTP/1.1",
+      "scheme" : "http",
+      "host" : "127.0.0.1",
+      "port" : 18432,
+      "loggedDateString" : "2026-11-16T20:07:06.77Z",
+      "queryParams" : { },
+      "formParams" : { }
+    },
+    "responseDefinition" : {
+      "status" : 200,
+      "proxyBaseUrl" : "http://127.0.0.1:18431/api/v1"
+    },
+    "response" : {
+      "status" : 200,
+      "headers" : {
+        "Server" : "BaseHTTP/0.6 Python/3.14.4",
+        "Content-Length" : "21",
+        "Date" : "Mon, 16 Nov 2026 20:07:06 GMT",
+        "Content-Type" : "application/json;charset=utf-8"
+      },
+      "bodyAsBase64" : "eyJ2ZXJzaW9uIjogIjEuMjUuMCJ9",
+      "body" : "{\"version\": \"1.25.0\"}"
+    },
+    "wasMatched" : true,
+    "timing" : {
+      "addedDelay" : 0,
+      "processTime" : 28,
+      "responseSendTime" : 0,
+      "serveTime" : 28,
+      "totalTime" : 28
+    },
+    "subEvents" : [ ],
+    "stubMapping" : {
+      "id" : "337bea2b-bcec-4f2c-904c-3ce94fd393c2",
+      "request" : {
+        "urlPattern" : ".*",
+        "method" : "ANY"
+      },
+      "response" : {
+        "status" : 200,
+        "proxyBaseUrl" : "http://127.0.0.1:18431/api/v1"
+      },
+      "uuid" : "337bea2b-bcec-4f2c-904c-3ce94fd393c2",
+      "priority" : 10
+    }
+  } ],
+  "meta" : {
+    "total" : 5
+  },
+  "requestJournalDisabled" : false
+}

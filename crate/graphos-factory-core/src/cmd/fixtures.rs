@@ -40,6 +40,24 @@ pub fn mapping_from_sample(
             rest
         };
     }
+    // A redacted value is not what any request sends: a matcher demanding
+    // it never matches, and the e2e case fails far from its cause.
+    let sample_file = format!(".factory/samples/{}/{}.json", dir_name, n);
+    let refuse = |what: &str, value: &str| -> String {
+        format!(
+            "{}: the recorded {} is {}, a redaction, which no request can match; record the sample again (probe --auth-env NAME, or samples import with the credential set) so a credential is kept as its {{$env.NAME}} template",
+            sample_file, what, value
+        )
+    };
+    // A redaction in the path (`/x/<redacted>/y`) would become an
+    // `urlPath` no request can equal.
+    let decoded_path = url::form_urlencoded::parse(format!("p={}", url.path()).as_bytes())
+        .next()
+        .map(|(_, v)| v.to_string())
+        .unwrap_or_default();
+    if crate::scrub::is_redacted(url.path()) || crate::scrub::is_redacted(&decoded_path) {
+        return Err(refuse("path", &decoded_path));
+    }
     let mut req = obj();
     req.insert(
         "method".into(),
@@ -63,7 +81,15 @@ pub fn mapping_from_sample(
             .filter(|(k, _)| *k == key)
             .map(|(_, v)| v)
             .collect();
-        let matcher = if values.len() == 1 {
+        if let Some(v) = values.iter().find(|v| crate::scrub::is_redacted(v)) {
+            return Err(refuse(&format!("query parameter {}", key), v));
+        }
+        // A credential recorded as its variable (`{$env.NAME}`, which
+        // `samples import` writes for a query credential) matches any value,
+        // as a credential header does: the e2e run sends a test token.
+        let matcher = if values.len() == 1 && values[0].contains("{$env.") {
+            crate::json::object(vec![("matches", Value::from(".+"))])
+        } else if values.len() == 1 {
             crate::json::object(vec![("equalTo", Value::from(values[0].as_str()))])
         } else {
             crate::json::object(vec![(
@@ -85,6 +111,9 @@ pub fn mapping_from_sample(
     for (name, value) in get_obj(request, "headers").into_iter().flatten() {
         if cred.is_match(name) {
             let value_s = value.as_str().unwrap_or("");
+            if crate::scrub::is_redacted(value_s) {
+                return Err(refuse(&format!("header {}", name), value_s));
+            }
             let matcher = if value_s.contains("{$env.") {
                 crate::json::object(vec![("matches", Value::from(".+"))])
             } else {

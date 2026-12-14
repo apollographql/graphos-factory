@@ -625,7 +625,7 @@ exclusion names:
 ```yaml
 exclusions:
   - field: "Venmo_MessagePaymentCardId.paymentCard"
-    reason: "its only parent is venmo_addPaymentCard, a write; no write is sent live"
+    reason: "its only parent is venmo_addPaymentCard, a write that no live lifecycle covers"
 ```
 
 Each entry names exactly one of `operation:` or `field:` (both or neither

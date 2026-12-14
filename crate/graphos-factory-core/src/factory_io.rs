@@ -366,6 +366,18 @@ pub fn write_in_place(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), F
     file.flush().map_err(|e| FactoryIoError::io(&rel, &e))
 }
 
+/// Append `bytes` to a `.factory` file (`O_APPEND`), creating it when it is
+/// absent. Earlier bytes are never rewritten, so an interrupted append can
+/// leave a partial last line but never an emptied file.
+pub fn append(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), FactoryIoError> {
+    let path = check_destination(root, relative)?;
+    let rel = rel_of(relative);
+    let mut file = open_checked(&path, &rel, OpenOptions::new().append(true).create(true))?;
+    file.write_all(bytes)
+        .map_err(|e| FactoryIoError::io(&rel, &e))?;
+    file.flush().map_err(|e| FactoryIoError::io(&rel, &e))
+}
+
 /// Write a `.factory` file that must not exist yet (`O_EXCL`).
 pub fn create_new(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), FactoryIoError> {
     let path = check_destination(root, relative)?;

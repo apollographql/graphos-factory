@@ -520,7 +520,7 @@ fn the_gitea_pilot_stripped_of_its_tests_scaffolds_every_operation_and_conforms(
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
         .collect();
-    assert_eq!(cases.len(), 9, "{:?}", cases); // 8 operations + create_issue_minimal
+    assert_eq!(cases.len(), 10, "{:?}", cases); // 9 operations + create_issue_minimal
     for c in &cases {
         let stem = c.trim_end_matches(".graphql");
         read_json(d, &format!("tests/fixtures/mappings/{}.json", stem));
@@ -535,8 +535,11 @@ fn the_gitea_pilot_stripped_of_its_tests_scaffolds_every_operation_and_conforms(
         graphos_factory_core::json::pretty(&report.json)
     );
     let results = report.json["results"].as_array().unwrap();
+    // The issue delete answers 204 with no body: nothing to compare, and
+    // the pilot's selection waives exactly those stubs.
     assert!(
-        results.iter().all(|r| r["status"] == "pass"),
+        results.iter().all(|r| r["status"] == "pass"
+            || (r["status"] == "waived" && r.to_string().contains("delete_issue"))),
         "{}",
         graphos_factory_core::json::pretty(&report.json)
     );

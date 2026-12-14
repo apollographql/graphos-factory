@@ -309,6 +309,12 @@ target when the new plan writes none (the note says so), so an entry can
 leave the suite; a hand-written entry stays. The file is rewritten only when
 an entry went in or came out.
 
+`scaffold` drafts no live case, and a live case is never written in bulk by
+hand for a workspace with no working credential: an unrun suite is
+unverified text that reads like coverage. With a credential, `live.sh . --draft
+--record` drafts the live suite behind the credential check and runs it at
+once (§ Live smoke tests, Drafting the live suite).
+
 ### Error cases
 
 ```
@@ -647,8 +653,9 @@ multisets when the change should only remove.
 Every selected operation is accounted for at this layer: it is either a
 case below or an `exclusions:` entry naming the operation and the reason it
 cannot be exercised live (a user-scoped token the CI key is not, an id that
-must come from a previous response, a write against a shared account). The
-evidence records an excluded operation's live status as `excluded` with the
+must come from a previous response, a write the user has not approved a
+target for). A write is a live case only inside a lifecycle (§ Live writes);
+without one it is an exclusion with that reason. The evidence records an excluded operation's live status as `excluded` with the
 reason; lint warns (`live-unaccounted`) on a selected operation that is
 neither, because an anonymous `n/a` hides exactly the gap a reader of the
 evidence needs to see.
@@ -686,21 +693,514 @@ not passed before this one, an invalid path, or a path that yields `null`
 fails the case with that reason — never a silent skip, so an empty tester
 account shows up as a failure you fix (seed the data, record it under
 `memory.md`), not as a green layer. A write chain (`create` → read →
-`close`/`delete`) is `safety: write-safe` and must clean up after itself.
+`close`/`delete`) is a lifecycle (§ Live writes): it runs only with
+`live.sh --writes`, under the user's consent, and removes what it created.
 
-**Credentials file.** `live.sh` reads credentials from the environment, and
-also loads the nearest gitignored `smoke.env` from the workspace up to the top
-of its git checkout (or `$GRAPHOS_FACTORY_CORE_LIVE_ENV`, which must exist when
-set). The file is `NAME=value` lines, parsed and never sourced; the
-environment wins over it, and values are never printed. Nothing ignores it
-for you: before writing one, add `smoke.env` to the repository's
-`.gitignore` and confirm `git check-ignore smoke.env` matches, so a
-credential is never committed. It is loaded inside
-the live process **only**. The unit render ignores `<SERVICE>_BASE_URL`,
-but compose and e2e render with every override, so a real value
-exported into a whole `graphos-factory-core evidence` run would still change what
-those layers test. A git worktree has
-its own top — point `GRAPHOS_FACTORY_CORE_LIVE_ENV` at the main checkout's file.
+### Live credentials
+
+The live layer needs one value: the variable `graphos-factory-core auth-env .`
+prints, called VAR below. `live.sh` resolves it inside its own process only,
+from the first configured provider, in this order:
+
+1. the environment (VAR set when `live.sh` started);
+2. the credentials file (below);
+3. `VAR_CMD`, a command whose stdout is one non-empty line, the value (run
+   with `sh -c`, no stdin, stderr discarded);
+4. a standard OAuth grant, enabled by `VAR_OAUTH_TOKEN_URL`:
+   `VAR_OAUTH_CLIENT_ID`, `VAR_OAUTH_CLIENT_SECRET`, `VAR_OAUTH_REFRESH_TOKEN`
+   (a `refresh_token` grant when it is set, else `client_credentials`),
+   optionally `VAR_OAUTH_SCOPE`, `VAR_OAUTH_CLIENT_AUTH=body|basic` (default
+   `body`) and `VAR_OAUTH_TOKEN_PATH` (where the token sits in the answer;
+   default `.access_token`; only `.name`, `[N]` and `["name"]` steps are read).
+
+A provider that is configured and fails (the command exits non-zero or
+prints nothing, the grant is refused or its answer holds no token) stops the
+chain: a broken command or a revoked refresh token is fixed, not hidden
+behind the next source. The one fallback is a 401: when a later provider is
+configured, an earlier provider's value is sent once, and an HTTP 401 moves
+on to the next provider (any other status keeps the value: vendors answer
+403 or 404 for a bad token or a missing scope, which a new token would not
+fix). A rotated refresh token in a grant's answer is written back, in place,
+to the file the old one came from; from the environment it cannot be saved,
+and a notice says so. No value is ever printed, and none is on an argument
+list: curl reads its URL, headers and form from stdin.
+
+**Credentials file.** `live.sh` loads the nearest `smoke.env` from the
+workspace up to the top of its git checkout, or the file
+`$GRAPHOS_FACTORY_CORE_LIVE_ENV` names (it must exist when set). The file is
+`NAME=value` lines, parsed and never sourced; the environment wins over it,
+and values are never printed. Nothing ignores it for you: before writing
+one, add `smoke.env` to the repository's `.gitignore` and confirm `git
+check-ignore smoke.env` matches. It is loaded inside the live process
+**only**. The unit render ignores `<SERVICE>_BASE_URL`, but compose and e2e
+render with every override, so a real value exported into a whole
+`graphos-factory-core evidence` run would still change what those layers
+test. A git worktree has its own top: point `GRAPHOS_FACTORY_CORE_LIVE_ENV`
+at the main checkout's file.
+
+A file that came with a checkout is the workspace author's, not the user's,
+and some names run a command (`*_CMD`), pick a token endpoint or a path into
+its answer (`*_OAUTH_*`), or decide where a credential is sent
+(`*_BASE_URL`). So how far a file is trusted depends on how it was found:
+
+| File | Loaded |
+|---|---|
+| named by `GRAPHOS_FACTORY_CORE_LIVE_ENV` | as is, every name |
+| discovered, in a git checkout | only when git ignores it and does not track it; otherwise not at all: `live: credentials-file-refused: …`, and the run goes on as if there were none |
+| discovered, outside a git checkout | plain values only; each `*_CMD`, `*_OAUTH_*` and `*_BASE_URL` name is refused, one `live: credentials-file-name-refused: …` line each |
+
+Those names are honoured from the environment or a named file. The variables
+a provider reads are taken out of the environment of every child process
+(curl, jq, the router, WireMock); only VAR itself, once settled, is exported.
+
+**Preflight: `bash $S/live.sh . --check [--json]`.** Run it before asking
+the user for a credential again, and before reporting live `not_run` for a
+missing one. It needs curl, jq and the binary: no `tests/live.yaml`, rover,
+router, Java or license switch. It prints the variable, the credentials file
+and how far it is trusted, the base URL, the **destination** (scheme, host
+and port, before anything is sent: show it to the user, since the credential
+goes there) and the provider (never the value), then sends one GET, the
+cheapest selected one that needs no input (`graphos-factory-core live-check
+candidate`), and prints its status, a scrubbed excerpt of the body, a HINT
+and a verdict. The hint (`rejected`, `forbidden (likely scope)`,
+`rate-limited`, `unclassified`) is a guess, since status codes differ across
+vendors; the status is what was answered. A service whose template names no
+credential variable is checked with no credential, and a 2xx is `accepted`.
+`--json` moves the lines to stderr and prints one object on stdout.
+
+| Last line `live: check: …` | Exit | When |
+|---|---|---|
+| `accepted` | 0 | the request answered 2xx |
+| `unset` | 3 | VAR is set nowhere and no provider is configured |
+| `unchecked` | 3 | a value is present but no request can test it (no qualifying GET, or a carrier the check cannot render) |
+| `provider-failed` | 1 | a configured provider failed |
+| `non-2xx` | 1 | any other status |
+| `unreachable` | 1 | no answer |
+| `insecure-destination` | 1 | the credential would go over plain http to a host other than localhost, 127.0.0.1 or `[::1]` |
+| `config-error` | 1 | a header the schema declares, or the URL, holds a line break |
+
+A missing tool is exit 127, and `--check` with `--record` is exit 2. The
+helpers are `graphos-factory-core live-check candidate [workspace]` (the
+request and where the credential travels, as lines to `eval`) and
+`graphos-factory-core live-check excerpt [workspace] [--secret-env NAME]…
+[--max N]` (a body on stdin to one scrubbed line); neither touches the
+network.
+
+**A suite with no case is `not_run`.** A `tests/live.yaml` that holds no
+case (exclusions only, or an empty `cases:`) exercised nothing: `live: no case
+in tests/live.yaml — nothing ran (not_run)`, exit 3, never a pass. When a case
+fails with an empty `data`, the failure line names the router's
+value-completion error (`extensions.valueCompletion`: the message and path),
+which is where a response value the schema refuses (an enum value it does not
+list) shows up, since the router nulls the result without an `errors` entry.
+
+**The plain run's reasons.** Both are `not_run`, exit 3, and recorded word
+for word in the evidence: `live: credential-unset: …` (VAR set nowhere and no
+provider configured) and `live: credential-provider-failed: …` (the provider
+named, and why). A failed provider is not a `fail`: it says nothing about the
+schema, and `fail` is reserved for a connector that was exercised and did not
+hold. `--check` reports the same failure as an error (exit 1), because there
+the question is whether the credential works now.
+
+Not covered: per-request signing (AWS SigV4, an HMAC over the body) and
+schemes that need two credentials at once, which the connector cannot
+express either; and the first interactive OAuth consent, which is the
+user's, once, to obtain the refresh token. The grant and the command
+providers have run only against a local stub, never against a real OAuth
+provider.
+
+### Drafting the live suite
+
+**Rule.** A live case is drafted only when the credential has just worked,
+and it is run in the same invocation. A generated suite that has never run
+is unverified text that reads like coverage. So never hand-generate a batch
+of live cases for a workspace with no working credential; with one, run
+`bash $S/live.sh . --draft --record` (one command: check, draft, run,
+capture). `--draft` alone drafts and runs without capturing; `--draft
+--dry-run` prints what would be drafted and writes nothing (still behind the
+credential check). `--draft` with `--check` or `--json`, and `--dry-run`
+without `--draft`, exit 2.
+
+**Order.** `--draft` first checks what the run needs: rover, the license
+switch, the router, and with `--record` java and the WireMock jar; free
+ports; `render` and `rover supergraph compose`. A tool missing keeps the
+plain run's code (127, or 3 for the license). It then runs the same
+preflight as `--check`, and drafts only when the outcome is `accepted` **and**
+the 2xx answer is JSON (a sign-in page or a proxy answers 200 as well).
+Otherwise the output is `live: draft: not drafted: …` and the preflight's
+exit code: 3 for `unset` and `unchecked`, 1 for the rest. If the run cannot
+start after the draft (the router or WireMock does not come up), the drafted
+files are removed and `live: draft: removed: …` names the cases that never
+ran. The preflight's check request is never an operation selected as a
+Mutation or read by the inventory as a write; with none left the outcome is
+`unchecked`, which does not pass the draft gate.
+
+**What is drafted**, only for a selected operation with neither a live case
+nor an `exclusions:` entry:
+
+- A read case (`safety: read`) and `tests/live/<case>.graphql`, when the
+  root is explicitly `query`, the inventory reads the operation as a read,
+  and its connector sends GET (or a non-GET the inventory's supplement
+  records as a read). The document selects only what the root field's own
+  connector selection maps, so a case is one upstream request, to three
+  object levels; never a field with a required argument, a field with its
+  own `@connect`, or an `@inaccessible`, `@external` or `@requires` field. A
+  page-size argument the selection exposes gets `5`; otherwise the line says
+  the list is unbounded.
+- A read with required arguments only when every argument chains from an
+  earlier case (`variables: {arg: {from, path}}`), on the entity its source
+  parameter names: a link fact for it, that entity's item, or a field spelled
+  entity-and-field (`listingId`). List arguments and parameters naming no
+  entity are never chained. An existing write case (`safety: write` or
+  `write-safe`) or a single-object read may be the source; a chain from a
+  write case is `NOT RUN` when the run sends no writes. With no source nothing is written
+  and the operation is reported `live: draft: needs a value: <op> — <args>
+  (…)`.
+- Everything else selected becomes an `exclusions:` entry whose reason says
+  why it is not sent: a write; no explicit query root; the inventory reads
+  it as a write; a non-GET connector not recorded as a read.
+- No `require:`. The baseline (no errors, non-empty data) is all a draft
+  claims; add `require:` for the fields you depend on.
+
+A second run drafts nothing new. An existing `tests/live.yaml` is spliced,
+never rewritten; existing cases, documents and exclusions are never changed;
+a symbolic link under `tests/` is refused.
+
+**After the run.** `live: all N drafted case(s) passed on their first run`,
+or the names of the drafted cases that failed on their first run, and apart
+from them those not run because the case they chain from failed. A failed
+drafted case stays: it is information about the service, not a reason to
+delete it. The first real run surfaced an API sending an enum value the
+schema did not list. Fix the case, seed the data, or replace it with an
+exclusion that gives the true reason; for a case not run, fix the case it
+chains from first.
+
+**Still yours after a draft.** Resolve each `needs a value` operation (a case
+with a known value in its document, or an exclusion with a true reason);
+replace each write exclusion with a lifecycle (§ Live writes) when the user
+can name a target for it (a draft writes none: `--draft --writes` exits 2);
+add `require:` assertions; relationship fields are not drafted, so
+the rules above for accounting for them still apply.
+
+### Recording a live run
+
+**Recording a live run.** `bash $S/live.sh . --record` runs the same cases and
+also keeps what the real API answered, as scrubbed samples under
+`.factory/samples/`. Use it when a workspace's e2e stubs are all
+spec-derived and a credentialed run is available anyway: it is the bulk
+alternative to one `probe` per request. Only a run with the credential can
+do it; with none the layer is `not_run` and nothing is recorded. It needs
+`java` and the WireMock jar the toolchain already caches (exit 127 when
+either is missing; it never downloads), and port `WIREMOCK_PORT` (default
+8080) free.
+
+A WireMock bound to `127.0.0.1` proxies every request to the real base URL,
+the live schema is rendered with the service's `<SERVICE>_BASE_URL` pointed at
+it (in that process only), and after each case, pass or fail, its request
+journal is piped to `graphos-factory-core samples import . --case NAME
+--base URL`. The journal holds the credential the router sent, so it lives
+in WireMock's memory and on that pipe, never in a file; the importer scrubs
+before it writes. A credential in a header, a query value or a form body is
+stored as `{$env.NAME}`.
+
+Each exchange has one outcome in the importer's output:
+
+| Outcome | Meaning |
+|---|---|
+| `saved` | written to `.factory/samples/<operation>/<n>.json` with `provenance: "live"` and `case: "<name>"` |
+| `duplicate` | an existing sample has the same scrubbed request and the same response; nothing written. The same request answered differently is a new sample |
+| `unmatched` | no operation in the inventory matches the request (with the base URL's path stripped) |
+| `transport-failure` | WireMock could not reach the API (its own 500): never a sample of the API |
+| `undecodable` | the body is not identity, gzip or br (deflate and zstd are not read), not UTF-8, or the journal holds fewer bytes than its Content-Length |
+| `not-proxied` | the request never went through the proxy |
+
+Only `saved` and `duplicate` count a case as recorded. A passing case that
+recorded nothing prints `RECORD NOTHING:`: an empty journal means the
+connector bypassed `BASE_URL`.
+
+`samples import` exits 0 when it imported, 1 for input that is not a
+journal, a missing `--case`, a refused `.factory` path or a destination that
+already exists (nothing written), and 4 when a value still looks like a
+secret after scrubbing or the credential survives in any spelling (nothing
+written, even with `--allow-residual`, which accepts residual-looking values
+but never the credential). `live.sh --record` exits 1 when a case failed, 4
+when every case passed but a recording was refused or failed or a passing
+case recorded nothing, and 0 otherwise.
+
+The run ends with `graphos-factory-core samples status .`, per selected
+operation: its e2e stub as `recorded`, `spec-derived` or `none`, its sample
+count and how many came from a live run. A new sample reaches the e2e layer
+only after three more steps, which it names: `infer --update-inventory`,
+a mapping in `.factory/recordings.yaml` that names the sample, then
+`graphos-factory-core fixtures .`. A recording changes `.factory/` files
+(the samples, and `sources.lock.yaml` gains a `probe` entry listing the live
+`cases`), so relock afterwards.
+
+A recording run's verdict goes through a local proxy; the plain `live.sh`
+goes direct and stays the reference verdict. A case that passes only
+through the proxy is not a pass of the connector as deployed. Not verified
+by the instrument: responses over 100 KB and a journal near WireMock's
+retention limit have not been exercised.
+
+### Live writes
+
+**Rule.** A live run changes only what it created in the same run, in a
+target the user named, under a plan the user approved, and it removes what
+it created or says what it left. A label is not a guard: `safety:` is what
+the author wrote, so the binary works out each case's class from the
+document and the inventory, and `live.sh` acts on that class.
+
+**Which case is a write.** A case is a write when its document is a
+`mutation`, or when any field it reaches is served by a connector that is
+not a read (a nested non-GET connector counts; so does a non-GET the
+inventory has not recorded as a read), or when `effects:` names an operation
+it selects (§ Side effects, below: a declared side effect is never sent as a
+read, whatever its verb). `safety:` takes `read`, `write` or
+`write-safe`; the last two both label a write. Lint warns
+`live-safety-mismatch` when the label and the computed class disagree, in
+either direction. A write that is in no lifecycle warns
+`live-write-no-lifecycle`; every other breach of the contract below is a
+lint error, because `--writes` refuses the whole run on it.
+
+Plain `live.sh` never sends a write. It prints `NOT RUN: <case> (write) —
+writes are not enabled for this run`, and a case that chains from a case not
+run is `NOT RUN` too and names it. Neither is a pass or a failure. A run in
+which only `NOT RUN` cases remain is `not_run` (exit 3), and evidence records
+each such operation as `not_run` with the reason. The `--check` request is
+never a write.
+
+**The contract**, in `tests/live.yaml`:
+
+```yaml
+writes:
+  target: scratch         # sandbox | scratch
+  identity: {from: current_user, path: .data.x_currentUser.login}
+  scope: [{argument: owner, value: sf-scratch}]
+  max_writes: 20          # the default
+lifecycles:
+  - name: issue
+    create: create_issue  # one resource per lifecycle per run
+    id: .data.x_createIssue.number
+    steps: [rename_issue] # each takes the id from the create
+    cleanup: delete_issue # or residue: "<what stays, and why>"
+                          # or refused: "<why nothing is created>"
+```
+
+- `target: sandbox` is an account made for testing, with no data that
+  matters. `scratch` is a container the user made inside a real account;
+  it needs `scope`, and every case that takes a scoped argument must send
+  the pinned value as a literal (reads and steps included), so a create
+  cannot write elsewhere. `identity` is a read case and a jq path to the
+  account name the credential reaches; leave it out only when the API has
+  no such operation, and the target is then bound by its host alone.
+- A lifecycle names its `create` and the jq path of the new id, then exactly
+  one ending. `cleanup:` is the case that removes it; `residue:` says what
+  stays and why, for an API that cannot delete; `refused:` is for a create
+  the API is expected to refuse (the create's `require:` must hold only for
+  the refusal, there are no steps, and the id path must yield nothing).
+  A value at that path is a `FAIL`, goes to the ledger and is reported as
+  left behind.
+- Only what the run created: every path parameter of a step or cleanup is
+  chained from the create's id (or equals the create's literal), never a
+  list item or another literal; a cleanup takes its variables from the
+  create alone; the create must be a verb that creates and not a read; a
+  write case is one operation with one root field, selects no field that
+  has a connector of its own, and sends to no absolute URL; cases and
+  lifecycles are counted against `max_writes`.
+- A write whose body is a top-level array, or whose path has a bulk or
+  batch segment, is not sent (`live-write-unclassified`) until an `effects:`
+  entry for its operation says what it does; without one it is an
+  exclusion.
+
+**Consent is two decision records (a third kind for each side effect,
+below), and only the user resolves them.** Ask
+the user where the run may write and show them the plan; record what they
+answer. Never resolve either record yourself, and never take silence, a
+`--by agent` resolution or a rejected or reopened record for consent: the
+run ignores all of them and says why.
+
+```
+graphos-factory-core decisions add . --title "Where live writes may go" --write-target 'scratch|api.example.com|identity:sf-scratch'
+graphos-factory-core decisions add . --title "Approve the live write plan" --write-plan HASH
+```
+
+`--write-target` is `kind|host|identity:VALUE` (host as the real base URL
+names it, `host[:port]`, no scheme or path) or `kind|host|host-only`. Each
+record carries exactly the choices `approve` and `reject`, which `add` sets
+itself; it counts once the user resolves it with `--chosen approve --by
+user` (or in the panel). The target comes first: the plan hash includes the
+target, so `--writes --dry-run` prints a hash only once a user-approved
+target exists. The hash covers each case's document, variables and
+`@connect`, the `@source`, the real base URL (path included), the `writes:`
+and `lifecycles:` blocks and the target. Change any of them and the hash
+changes, so the user is asked again exactly when the requests change; YAML
+layout and comments do not move it. The binary cannot tell who typed a
+`--by user` resolution; the user's answer in chat is the only authority.
+
+**Order of a `--writes` run.** Nothing is sent until all of these hold:
+
+1. The contract is checked (`live: writes refused: write-contract-invalid`,
+   exit 1, one line per violation).
+2. A user-approved target record exists (`write-target-undeclared`, exit 3)
+   and a user-approved record carries this plan's hash
+   (`write-plan-unapproved <hash>`, exit 3; the line prints the commands that
+   record it).
+3. `.factory/live-ledger.jsonl` is untracked and, in a git checkout, ignored
+   (`write-ledger-tracked`, exit 1; add it and its `.lock` to the
+   workspace's `.gitignore`), nothing else holds its lock
+   (`write-ledger-locked`, exit 1), it can be read
+   (`write-ledger-unreadable`, exit 1) and it holds nothing from an earlier
+   run (`write-ledger-not-empty`, exit 1: run `--cleanup`).
+4. The run is prepared as for `--draft`, and a snapshot of `tests/live.yaml`,
+   its documents and the schema was taken before the plan was read from it; a
+   change to those files after the snapshot stops the run.
+5. The credential preflight ends `accepted` (`write-credential-unchecked`,
+   with the check's exit code, never 0). A template that names no credential skips it with a
+   stated line, and the target is bound by its host.
+6. The identity case runs, and the base URL's host and the identity it read
+   must equal the target record's (`write-target-mismatch`, exit 1, nothing
+   written). The identity is printed; the credential never is.
+
+A refusal before the first request exits with its code and sends nothing;
+in evidence it is `not_run` with that code. `--writes --dry-run` sends
+nothing, not even the preflight: it prints each write case in run order and
+`plan hash: <sha256>`. The plan shows the body mapping, not the bytes; a
+write's exact body is proven at e2e. `--writes --record` also keeps the
+exchanges as samples, so the first recorded write bodies come from a
+lifecycle. `--writes` does not take `--json`, `--check` or `--draft`.
+
+**What a run prints.**
+
+| Line | Meaning and what to do |
+|---|---|
+| `live: writes: target <kind> <host> (…), decision D-…` | the target the run matched |
+| `live: writes: created <lifecycle> <id> …` | the id is in the ledger until its cleanup passes |
+| `PASS: <case> (write) — cleanup of <lifecycle> <id>` | removed |
+| `RESIDUE: <lifecycle> <id> — <text>` | a `residue:` lifecycle; reported, entry dropped, nothing to run. Tell the user what stays |
+| `REFUSED: <lifecycle> — <text>` | a `refused:` create answered as required |
+| `LEFT BEHIND: <lifecycle> <id> — <reason>` | the cleanup failed or could not run; the entry stays and the run exits 1. Do not report a pass. Tell the user which resource is on their account; run `--cleanup` once the cause is fixed |
+| `POSSIBLY LEFT BEHIND: <lifecycle> — <why>` | the create was sent and its answer carried no usable id. Check the target by hand; the ledger cannot name it |
+| `live: writes: N created, N removed, N residue, N left behind, N possibly left behind` | the run's own count |
+
+Teardown runs on every exit path (a failed step, `INT`, `TERM`), in reverse
+creation order. A create can succeed upstream and still fail its
+assertion; its resource is still removed or named. The ledger entry is
+written right after the create is sent, whatever its verdict, and before the
+next case. It holds the
+lifecycle, the run, the target, the id and the cleanup's variables, never a
+document: a cleanup runs the document the current plan names.
+
+**`bash $S/live.sh . --cleanup`** replays the ledger after the same
+preflight and target check, newest first. An entry is replayed only when it
+was made for this target, under the plan that is approved now, and names the
+cleanup that plan names with variables the plan chains from the create;
+otherwise it is kept and the line says why (`LEFT BEHIND: … — kept: …`). An
+empty ledger sends nothing and exits 0. The only other flag `--cleanup`
+takes is `--side-effects`.
+
+**Side effects.** Some writes do something no cleanup takes back or keeps
+inside the run: a message is sent, a person is paged, a card is charged, a
+watcher is emailed, an audit line stays. Name each such selected operation
+in `tests/live.yaml`:
+
+```yaml
+effects:
+  - operation: "post:/repos/{owner}/{repo}/issues/{index}/comments"
+    effect: external      # external | irreversible | residue
+    what: "posts a comment; watchers of the scratch repo are emailed"
+```
+
+`external`: someone or something outside the run sees it. `irreversible`:
+it cannot be undone. `residue`: it leaves something the run cannot remove.
+`what:` is one sentence the user reads before agreeing: what happens, and
+to whom. Whether an operation has a side effect is a judgement the source's
+prose settles, not the verb: read the operation's description, and ask the
+user when it does not say.
+
+- A case that selects such an operation is a write whatever its verb (a GET
+  that sends something is gated too), and so is a case that reaches a
+  connector sending the same verb and path under any other field, at the
+  root or below it. It may stand outside every lifecycle, since there may
+  be nothing to create or remove. Every other rule of a write case still
+  holds, the scope pins included.
+- Each of its arguments is a literal in the document, or a variable chained
+  from a lifecycle's create at that lifecycle's `id:` path (the id of what
+  this run made) or from the identity case at the identity path (the
+  account the user named). Any other path into an answer, a step's answer,
+  a list, another read and a variable's default are refused
+  (`live-effect-argument`), and so is leaving out an argument or an input
+  field the schema gives a default: a side effect never lands on a record
+  or a recipient the run picked for itself, and never carries a value the
+  document does not show.
+- It is sent only by `live.sh --writes --side-effects`, and only when a
+  decision the user resolved with `approve` permits it: the same operation,
+  the same effect, and every literal the case sends, by argument path
+  (`owner`, `input.body`, `ids.0`) and as GraphQL writes it (`"hello"`, `1`,
+  `true`, `null`, `OPEN`), so the string `"1"` and the number `1` are not
+  the same consent. `--writes --dry-run` prints the literals and the
+  command that records them; copy it, do not retype the quoting:
+
+```
+graphos-factory-core decisions add . --title 'Permit the side effect of the live case comment' --write-effect 'post:/repos/{owner}/{repo}/issues/{index}/comments|external' --effect-argument='owner="sf-scratch"' --effect-argument='body="hello"'
+```
+
+  One record covers one set of literals; a second case with other literals
+  needs its own. As with the target and the plan, `add` sets the choices
+  `approve` and `reject`, and you never resolve the record yourself: show
+  the user the banner, the operation and each literal, and record their
+  answer.
+- Every plan and report prints `SIDE EFFECT — <effect>: <what>` on the line
+  above the case. Repeat that line to the user wherever you report the case,
+  whether it was sent or not.
+
+`--writes` without `--side-effects` sends the other writes and prints
+`NOT RUN: <case> (write) — SIDE EFFECT — …; side effects are not enabled for
+this run`; whatever chains from that case is `NOT RUN` too. A lifecycle
+whose cleanup has a side effect is not started at all (its create is
+`NOT RUN`, naming the cleanup), so nothing is created that the run could
+not remove. With `--side-effects`, one case that no decision permits
+refuses the whole run before anything is sent (`write-effect-unapproved`,
+exit 3, `not_run`; one line per case, each with the command that records
+it). A cleanup with a side effect is replayed only by `--cleanup
+--side-effects` and only while its decision stands; otherwise its entry is
+kept and named. The run ends with `live: side effects: S sent, N not run`.
+A sent side effect is not undone by anything: say what was sent.
+
+Lint reports the block: `live-effects-malformed` (an entry without an
+operation, one of the three effects or a `what:`, two entries for one
+operation, a block that is not a list), `live-effect-unknown-operation` (an
+entry that names no selected operation gates no case) and
+`live-effect-argument`. An entry gates its cases even while it is
+malformed, and a block that is not a list, or an entry with no operation,
+makes every case a write until it is fixed: nothing is sent as a read while
+what the block meant to gate cannot be known. The plan hash covers the block, so a changed `what:` or effect
+asks the user to approve the plan again; a `tests/live.yaml` with no
+`effects:` keeps the hash it had.
+
+**Evidence.** `graphos-factory-core evidence . --scripts $S --writes` runs the
+live layer as `live.sh --writes`; without `--writes` it runs plain and
+sends no write. `--writes --side-effects` adds the second switch
+(`side_effects_enabled`); `--side-effects` alone exits 2. A write row whose
+case has a declared side effect carries `effect` and `what` beside its
+status, sent or not. The live layer then records `writes_enabled`,
+`write_target` (kind, host, identity or `host_only`, and the decision), each
+write case per operation (`writes`: pass, fail or `not_run` with the
+reason), `left_behind`, `residue` and `refused`. A run that left something
+behind marks every operation of that lifecycle `fail`. A write operation
+whose live case was `NOT RUN` is not validated live; say so.
+
+**Not built.** `--draft --writes` exits 2: write lifecycles and `effects:`
+entries by hand; a side effect is never drafted. A create whose answer never arrived is only
+`POSSIBLY LEFT BEHIND`; nothing finds it afterwards. Known limits: the
+ledger can be edited by hand, and a forged id in it would be replayed
+through the approved cleanup operation, inside the target and scope;
+`ledger-remove` rewrites the file in place; the schema the router runs is
+rendered from the workspace, not from the snapshot, though the snapshot
+check stops a run whose files changed; a side-effect decision names the
+literals a case sends, not the values it chains at run time or the bytes of
+its body; and an operation nobody declared in `effects:` is sent as an
+ordinary write, so the declaration is only as good as the reading of the
+source.
 
 ## `rover connector test` behaviours that shape a suite
 

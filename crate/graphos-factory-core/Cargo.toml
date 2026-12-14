@@ -28,6 +28,7 @@ url.workspace = true
 time.workspace = true
 sha2.workspace = true
 apollo-compiler.workspace = true
+brotli-decompressor.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

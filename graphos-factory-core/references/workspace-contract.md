@@ -102,7 +102,7 @@ both. Nothing under `.factory/` is ever part of that subset.
     <service>.connector.yaml       # rover connector test suite
     cases/{name}.graphql + {name}.expected.json
     fixtures/mappings/*.json       # WireMock stubs, x-cases scoped
-    live.yaml + live/*.graphql     # optional credential-gated smoke cases                  (local only)
+    live.yaml + live/*.graphql     # optional credential-gated smoke cases, and the live writes' contract (`writes:`, `lifecycles:`, `effects:`)   (local only)
   .factory/                      # skill + UI state; never leaves the workspace
     workspace.yaml                 # identity: service name, prefixes, skill version, contract version
     sources.lock.yaml              # where every input came from; for a pinned spec: kind, version, upstream + hashes, patches[]
@@ -120,12 +120,14 @@ both. Nothing under `.factory/` is ever part of that subset.
     evidence/
       latest.json                  # last validation run: per layer, per operation
       runs/<timestamp>/            # raw logs for the last N runs
-    samples/                       # recorded live responses (scrubbed), by operation
+    live-ledger.jsonl              # NOT committed: what a `live.sh --writes` run created and has not removed (below); with its `.lock`, gitignored
+    samples/                       # recorded live responses (scrubbed), by operation; `provenance: "probe"` (one request) or `"live"` (a `live.sh --record` run; adds `case`, the live case that made it). A sample's request holds the credential as its `{$env.NAME}` template (a header keeps a bare scheme word before it: `Bearer {$env.NAME}`; a query value is the template alone), never a `<redacted…>` marker, so `fixtures` writes a `matches: .+` header matcher; `fixtures` refuses a sample whose credential header, query value or path holds such a marker
       <operationKey>/<n>.json
     inferred-schema.json           # JSON Schema synthesized from samples (no-spec oracle)
 ```
 
-Everything under `.factory/` is committed. It is small, textual, and is
+Everything under `.factory/` is committed, except `live-ledger.jsonl` and
+its `.lock` (§ The live ledger). It is small, textual, and is
 the reason a future agent can continue without the original conversation.
 
 ### The local-validation files
@@ -272,6 +274,7 @@ sources:
     retrieved_at: 2026-09-08T14:10:03Z
     operations: [incidentsV2List]
     credential: INCIDENT_IO_TOKEN     # env var name only, never the value
+    cases: [list_incidents]           # optional: present when `samples import` (through `live.sh --record`) recorded the requests; the live cases that made them. An entry without it is a hand probe's, and a hand probe never merges into one that has it
 ```
 
 `patches` is the codified form of a hand edit to the spec, exactly as
@@ -961,6 +964,7 @@ graphos-factory-core decisions add  . --title T [--question Q] [--choice id:labe
                                   [--omit 'operation|direction|path|reason']… \
                                   [--null-handling 'operation|argument|behavior']…   # behavior: send_null or omit
                                   [--foreign-type NAME]…   # a type another subgraph owns, declared under its owner's name; read on a resolved record, by a target that allows it
+                                  [--write-target 'kind|host|identity:VALUE' | 'kind|host|host-only'] [--write-plan HASH]   # the user's consent to live writes (below); add sets the choices approve and reject itself
 graphos-factory-core decisions resolve . --id D-id [--chosen id]… [--note TEXT] [--decision TEXT] [--by user|agent] [--force]
 graphos-factory-core decisions reopen  . --id D-id [--json]  # clear the answer so the user can revise it; status back to open
 graphos-factory-core decisions supersede . --id D-id [--json]  # a resolved decision a later one replaced; answer kept, omits, json_reasons and null_handling stop counting
@@ -968,6 +972,34 @@ graphos-factory-core decisions add  . … [--slug S] [--after D-id]… [--amends
 graphos-factory-core decisions link . --id D-id (--after D-id | --amends D-id)…   # edges on a record that is its own file; a numbered record is refused
 graphos-factory-core decisions list . --causal                # the log in the order its decisions presume one another
 ```
+
+### The consent to live writes
+
+Three optional fields on a record carry the user's consent to
+`live.sh --writes` (`schemas/decisions.schema.json`; the shape is in
+testing.md § Live writes):
+
+- `write_target`: `{kind: sandbox|scratch, host, identity | host_only: true}`,
+  from `decisions add --write-target 'kind|host|identity:VALUE'` or
+  `'kind|host|host-only'`. `host` is `host[:port]` as the real base URL
+  names it, lower-cased.
+- `write_plan_hash`: 64 lower-case hex digits, from `--write-plan HASH`, the
+  `plan hash:` that `live.sh --writes --dry-run` prints.
+- `write_effect`: `{operation, effect: external|irreversible|residue,
+  arguments: {<argument path>: <literal text>}}`, from `--write-effect
+  'OPERATION|EFFECT'` and one `--effect-argument=PATH=VALUE` per literal. It
+  permits `live.sh --writes --side-effects` to send a case that selects
+  `operation`, when `tests/live.yaml`'s `effects:` entry declares the same
+  effect and every literal the case sends is named.
+
+A record with any of them has exactly two choices, `approve` and
+`reject`, set by `add` (`--choice` and `--multiple` are refused). It counts
+as consent only when it is `resolved`, `resolution.by` is `user` and
+`resolution.chosen` is `[approve]`. An open or reopened record, a
+rejected one and one an agent resolved are read, listed as ignored in the
+refusal, and count for nothing. `add` prints a note when the record is not
+yet a user's approval. The agent asks the user and records their answer; it
+never resolves one of these records on its own.
 
 ### One file per new record
 
@@ -1256,6 +1288,28 @@ finding. `json_reasons`, `null_handling`, `secret_fields` and
 `foreign_types` stay on decisions. `findings.json` is a hash input of `selection review` and of the
 applied lock's provenance, as `decisions.json` is.
 
+## The live ledger
+
+`.factory/live-ledger.jsonl` is written only by `live.sh --writes` (through
+the binary's `live-writes ledger-append`, `ledger-list` and `ledger-remove`)
+and lists what a run created on the target and has not yet removed. It is
+not committed: it names records on a real account and belongs to the
+machine that made them. In a git checkout `--writes` refuses to run
+(`write-ledger-tracked`) unless the file is untracked and ignored, so the
+workspace's `.gitignore` holds `.factory/live-ledger.jsonl` and
+`.factory/live-ledger.jsonl.lock`. The lock is a directory that keeps two
+runs apart; remove it only when no run is under way.
+
+One JSON object per line: the lifecycle, the run id, the plan hash of the
+run, the target (`host`, and `identity` when the target has one), the created
+id, and either the `cleanup` (its case and the variables it takes from the
+create), a `residue` text, or `refused: true`. It never holds a document. A
+line is added right after the create is sent, whatever its verdict, and removed when its cleanup
+passes (a `residue:` line is dropped when reported). A line left in it means
+a resource is on the target: `live.sh --cleanup` replays it, and `--writes`
+refuses to start until it is empty. Every read and write goes through the
+workspace's custody module, as for every `.factory/` file.
+
 ## `memory.md`
 
 Free-form but sectioned: **Auth**, **Vendor quirks** (spec vs reality,
@@ -1385,6 +1439,28 @@ a pass.
 
 `skipped` and `not_run` are first-class and visible. They are never
 reported as `pass`.
+
+**The live layer and writes.** `evidence` runs the live layer as plain
+`live.sh`, which sends no write; `evidence --writes` runs `live.sh --writes`.
+All the fields below are optional and additive (`contract_version` stays 2):
+
+- `writes_enabled`: always on the live layer; `true` only for `evidence --writes`.
+- `write_target`: `{kind, host, identity | host_only, decision}`, the target
+  the run matched, with the id of the record that approved it.
+- `writes`: one `{case, operation, status: pass|fail|not_run, reason?}` per
+  write case and operation. A `NOT RUN` case is `not_run` with its reason,
+  and the operation's own live status is `not_run` with that note.
+- `left_behind`: `{lifecycle, id, reason}` per resource a run created and
+  could not remove (`POSSIBLY LEFT BEHIND` has the id `(unknown)` and a
+  reason that starts `possibly:`). Every operation of that lifecycle is
+  live `fail`, and each such line is also kept in the layer's `findings`.
+- `residue`: `{lifecycle, id, what}` per `residue:` lifecycle.
+- `refused`: `{lifecycle, why}` per `refused:` lifecycle whose create was
+  refused as expected; nothing was created.
+
+A `--writes` run refused before it sent anything (`live: writes refused:
+<code> — …`, whatever its exit code) is the live layer `not_run`, its reason
+the code and that line. A run that leaves something behind is not a pass.
 
 **A unit run with zero cases is `not_run`, not `pass`.** rover reports an
 empty suite (`tests: []`) as `SUCCESSFUL 0  passed; 0 failed; 0 skipped`.

@@ -1,0 +1,14 @@
+{
+  "request": {
+    "method": "DELETE",
+    "urlPath": "/repos/fixture/fixture-repo/issues/2",
+    "headers": {
+      "authorization": {
+        "equalTo": "token test-token"
+      }
+    }
+  },
+  "response": {
+    "status": 204
+  }
+}

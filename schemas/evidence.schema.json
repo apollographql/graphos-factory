@@ -138,6 +138,76 @@
             "properties": { "operation": { "type": "string" }, "reason": { "type": "string", "minLength": 1 } }
           }
         },
+        "writes_enabled": { "type": "boolean", "description": "live only: whether this run sent writes (`evidence --writes`, so `live.sh --writes`). Optional." },
+        "side_effects_enabled": { "const": true, "description": "live only: this run also sent the writes tests/live.yaml gives a side effect (`evidence --writes --side-effects`). Absent otherwise. Optional." },
+        "refused": {
+          "type": "array",
+          "description": "live only: a lifecycle whose create was refused as its `refused:` ending expects; nothing was created. Optional.",
+          "items": {
+            "type": "object",
+            "required": ["lifecycle", "why"],
+            "additionalProperties": false,
+            "properties": { "lifecycle": { "type": "string" }, "why": { "type": "string" } }
+          }
+        },
+        "write_target": {
+          "type": "object",
+          "description": "live only, a run with --writes: the target the run checked and wrote to, from the user-resolved decision it matched. Optional.",
+          "additionalProperties": false,
+          "required": ["kind", "host"],
+          "properties": {
+            "kind": { "enum": ["sandbox", "scratch"] },
+            "host": { "type": "string" },
+            "identity": { "type": "string" },
+            "host_only": { "const": true },
+            "decision": { "type": "string" }
+          }
+        },
+        "writes": {
+          "type": "array",
+          "description": "live only: each write case's outcome per operation. `not_run` carries the reason (writes not enabled, or a chain from a case not run) and is never a pass. Optional.",
+          "items": {
+            "type": "object",
+            "required": ["case", "operation", "status"],
+            "additionalProperties": false,
+            "properties": {
+              "case": { "type": "string" },
+              "operation": { "type": "string" },
+              "status": { "enum": ["pass", "fail", "not_run"] },
+              "reason": { "type": "string" },
+              "effect": { "enum": ["external", "irreversible", "residue"], "description": "The side effect tests/live.yaml's `effects:` declares for this case's operation. Present whatever the status: a `pass` with an effect is a request that reached someone or something outside the run." },
+              "what": { "type": "string", "description": "That entry's sentence for a person." }
+            }
+          }
+        },
+        "left_behind": {
+          "type": "array",
+          "description": "live only: a resource a run created and could not remove (its entry stays in .factory/live-ledger.jsonl). Every operation its lifecycle exercised is `fail`. Optional.",
+          "items": {
+            "type": "object",
+            "required": ["lifecycle", "id", "reason"],
+            "additionalProperties": false,
+            "properties": {
+              "lifecycle": { "type": "string" },
+              "id": { "type": "string" },
+              "reason": { "type": "string" }
+            }
+          }
+        },
+        "residue": {
+          "type": "array",
+          "description": "live only: a resource a lifecycle declares it leaves (`residue:`), reported, not a failure. Optional.",
+          "items": {
+            "type": "object",
+            "required": ["lifecycle", "id", "what"],
+            "additionalProperties": false,
+            "properties": {
+              "lifecycle": { "type": "string" },
+              "id": { "type": "string" },
+              "what": { "type": "string" }
+            }
+          }
+        },
         "counts": {
           "type": "object",
           "description": "json_accounting only: totals and a per-type breakdown of `spans json-accounting`'s five statuses.",

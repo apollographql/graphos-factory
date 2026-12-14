@@ -124,7 +124,7 @@ fn no_key_json_is_the_single_key_json_for_every_selected_operation() {
     let keys: Vec<&str> = ops.iter().map(|o| o["op_key"].as_str().unwrap()).collect();
     let expected = selected_in_inventory_order(&dir);
     assert_eq!(keys, expected);
-    assert_eq!(expected.len(), 8);
+    assert_eq!(expected.len(), 9);
     for op in ops {
         let key = op["op_key"].as_str().unwrap();
         let (code, single, _) = run(&[d, key, "--json"]);
@@ -136,9 +136,9 @@ fn no_key_json_is_the_single_key_json_for_every_selected_operation() {
             key
         );
     }
-    assert_eq!(all["totals"]["selected"], 8);
+    assert_eq!(all["totals"]["selected"], 9);
     assert_eq!(all["totals"]["failing"], 3);
-    assert_eq!(all["totals"]["passing"], 5);
+    assert_eq!(all["totals"]["passing"], 6);
     assert_eq!(all["totals"]["errors"], 0);
     // The totals are the per-operation counts summed, key by key.
     for side in ["response", "request"] {
@@ -192,7 +192,7 @@ fn no_key_check_names_every_failing_operation() {
         assert_eq!(line.ends_with("  FAIL"), single == 1, "{}", line);
     }
     assert!(
-        stderr.contains("3 of 8 selected operations fail"),
+        stderr.contains("3 of 9 selected operations fail"),
         "{}",
         stderr
     );
@@ -231,7 +231,7 @@ fn no_key_reports_an_operation_the_classifier_errors_on() {
     assert_eq!(code, 1, "{}", stderr);
     let all: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     let ops = all["operations"].as_array().unwrap();
-    assert_eq!(ops.len(), 9);
+    assert_eq!(ops.len(), 10);
     let last = ops.last().unwrap();
     assert_eq!(last["op_key"], "get:/no/such/operation");
     assert!(last["error"]
@@ -259,12 +259,12 @@ fn no_key_reports_an_operation_the_classifier_errors_on() {
         stdout
     );
     assert!(
-        stdout.contains("4 of 9 selected operations fail the bar (1 could not be classified)"),
+        stdout.contains("4 of 10 selected operations fail the bar (1 could not be classified)"),
         "{}",
         stdout
     );
     assert!(
-        stderr.contains("1 of 9 selected operations could not be classified"),
+        stderr.contains("1 of 10 selected operations could not be classified"),
         "{}",
         stderr
     );

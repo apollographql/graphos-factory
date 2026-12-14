@@ -1088,3 +1088,21 @@ tests:
           authorization: token test-token
         body: |
           { "title": "Minimal" }
+
+  - name: "gitea_deleteIssue sends DELETE to the issue's path and answers success"
+    target: "Mutation.gitea_deleteIssue"
+    variables:
+      $args:
+        owner: fixture
+        repo: fixture-repo
+        index: "2"
+    apiResponseBody: |
+      {}
+    expect:
+      connectorRequest:
+        method: DELETE
+        url: http://127.0.0.1:3000/api/v1/repos/fixture/fixture-repo/issues/2
+        headers:
+          authorization: token test-token
+      connectorResponse: |
+        { "success": true }

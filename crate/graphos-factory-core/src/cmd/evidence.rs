@@ -149,15 +149,184 @@ fn set_op(per_op: &mut serde_json::Map<String, Value>, key: &str, layer: &str, s
     }
 }
 
+/// What live.sh's lines say about writes (ADR 0144): the target it wrote
+/// to, each write case's outcome, a case not run and why, and what a run
+/// left behind or reported as residue. A NOT RUN case's operations are
+/// `not_run` with the reason as their note, never a pass; a lifecycle that
+/// left something behind fails every operation it exercised.
+fn live_writes_evidence(
+    dir: &Path,
+    lines: &[&str],
+    ops_in_doc: &dyn Fn(&str) -> Vec<String>,
+    per_op: &mut serde_json::Map<String, Value>,
+    entry: &mut serde_json::Map<String, Value>,
+    findings: &mut Vec<String>,
+) {
+    let doc_ops = |case: &str| -> Vec<String> {
+        std::fs::read_to_string(dir.join("tests/live").join(format!("{}.graphql", case)))
+            .map(|t| ops_in_doc(&t))
+            .unwrap_or_default()
+    };
+    let ctx = crate::cmd::live_writes::load(dir, None).ok();
+    let is_write = |case: &str| {
+        ctx.as_ref()
+            .and_then(|c| c.case(case))
+            .is_some_and(|c| c.write)
+    };
+    // A write row with the side effect tests/live.yaml declares for its
+    // case: the effect sits beside the status, whatever the status is.
+    let write_row = |case: &str, key: &str, status: &str, reason: Option<&str>| -> Value {
+        let mut row = vec![
+            ("case", Value::from(case)),
+            ("operation", Value::from(key)),
+            ("status", Value::from(status)),
+        ];
+        if let Some(r) = reason {
+            row.push(("reason", Value::from(r)));
+        }
+        if let Some(e) = ctx
+            .as_ref()
+            .and_then(|c| c.case(case))
+            .and_then(|c| c.effect.as_ref())
+        {
+            row.push(("effect", Value::from(e.effect.as_str())));
+            row.push(("what", Value::from(e.what.as_str())));
+        }
+        crate::json::object(row)
+    };
+    let target_re =
+        Regex::new(r"^live: writes: target (\S+) (\S+) \((.*)\), decision (\S+)$").unwrap();
+    let not_run_re = Regex::new(r"^NOT RUN: ([A-Za-z0-9_-]+) \(([^)]*)\) — (.*)$").unwrap();
+    let case_re = Regex::new(r"^(PASS|FAIL): ([A-Za-z0-9_-]+) ").unwrap();
+    // `POSSIBLY LEFT BEHIND: <lifecycle> — <why>`: a create that was sent
+    // and gave no id back; recorded as left behind with an unknown id.
+    let left_re = Regex::new(r"^(POSSIBLY )?LEFT BEHIND: (\S+)(?: (.*?))? — (.*)$").unwrap();
+    let residue_re = Regex::new(r"^RESIDUE: (\S+) (.*?) — (.*)$").unwrap();
+    let refused_re = Regex::new(r"^REFUSED: (\S+) — (.*)$").unwrap();
+    let mut refused: Vec<Value> = Vec::new();
+    let mut writes: Vec<Value> = Vec::new();
+    let mut left: Vec<Value> = Vec::new();
+    let mut residue: Vec<Value> = Vec::new();
+    for l in lines {
+        if let Some(m) = target_re.captures(l) {
+            let mut t = vec![
+                ("kind", Value::from(&m[1])),
+                ("host", Value::from(&m[2])),
+                ("decision", Value::from(&m[4])),
+            ];
+            match m[3].strip_prefix("identity ") {
+                Some(v) => t.push(("identity", Value::from(v))),
+                None => t.push(("host_only", Value::Bool(true))),
+            }
+            entry.insert("write_target".into(), crate::json::object(t));
+        } else if let Some(m) = not_run_re.captures(l) {
+            let reason = m[3].trim().to_string();
+            for key in doc_ops(&m[1]) {
+                let has = per_op.get(&key).and_then(|e| get(e, "live")).is_some();
+                if !has {
+                    set_op(per_op, &key, "live", "not_run");
+                    if let Some(Value::Object(e)) = per_op.get_mut(&key) {
+                        e.insert(
+                            "note".into(),
+                            Value::from(format!("live not run: {}", reason)),
+                        );
+                    }
+                }
+                if is_write(&m[1]) {
+                    writes.push(write_row(&m[1], &key, "not_run", Some(&reason)));
+                }
+            }
+        } else if let Some(m) = case_re.captures(l) {
+            if is_write(&m[2]) {
+                for key in doc_ops(&m[2]) {
+                    writes.push(write_row(
+                        &m[2],
+                        &key,
+                        if &m[1] == "PASS" { "pass" } else { "fail" },
+                        None,
+                    ));
+                }
+            }
+        } else if let Some(m) = left_re.captures(l) {
+            let id = m.get(3).map_or("(unknown)", |x| x.as_str()).to_string();
+            let reason = match m.get(1) {
+                Some(_) => format!("possibly: {}", m[4].trim()),
+                None => m[4].trim().to_string(),
+            };
+            let lifecycle = m[2].to_string();
+            findings.push(l.trim().to_string());
+            left.push(crate::json::object(vec![
+                ("lifecycle", Value::from(lifecycle.as_str())),
+                ("id", Value::from(id.as_str())),
+                ("reason", Value::from(reason.as_str())),
+            ]));
+            // Not a pass for anything the lifecycle exercised.
+            if let Some(ctx) = &ctx {
+                let contract = ctx.contract();
+                if let Some(lc) = contract.lifecycles.iter().find(|x| x.name == lifecycle) {
+                    let members = std::iter::once(&lc.create)
+                        .chain(lc.steps.iter())
+                        .chain(lc.cleanup.iter());
+                    for case in members {
+                        for key in doc_ops(case) {
+                            set_op(per_op, &key, "live", "fail");
+                            if let Some(Value::Object(e)) = per_op.get_mut(&key) {
+                                e.insert(
+                                    "note".into(),
+                                    Value::from(format!(
+                                        "live: left behind {} {}: {}",
+                                        lifecycle, id, reason
+                                    )),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        } else if let Some(m) = refused_re.captures(l) {
+            findings.push(l.trim().to_string());
+            refused.push(crate::json::object(vec![
+                ("lifecycle", Value::from(&m[1])),
+                ("why", Value::from(m[2].trim())),
+            ]));
+        } else if let Some(m) = residue_re.captures(l) {
+            findings.push(l.trim().to_string());
+            residue.push(crate::json::object(vec![
+                ("lifecycle", Value::from(&m[1])),
+                ("id", Value::from(&m[2])),
+                ("what", Value::from(m[3].trim())),
+            ]));
+        }
+    }
+    if !writes.is_empty() {
+        entry.insert("writes".into(), Value::Array(writes));
+    }
+    if !left.is_empty() {
+        entry.insert("left_behind".into(), Value::Array(left));
+    }
+    if !residue.is_empty() {
+        entry.insert("residue".into(), Value::Array(residue));
+    }
+    if !refused.is_empty() {
+        entry.insert("refused".into(), Value::Array(refused));
+    }
+}
+
 /// The flags this verb accepts; dispatch refuses any other (ADR 0097).
 pub const FLAGS: Flags = Flags {
-    boolean: &[],
+    boolean: &["writes", "side-effects"],
     valued: &["scripts", "skip", "only", "schemas"],
 };
 
 pub fn main(argv: &[String]) -> i32 {
     let args = Args::parse(argv, &FLAGS);
     let dir = Path::new(&args.dir()).to_path_buf();
+    let writes = args.has("writes");
+    let side_effects = args.has("side-effects");
+    if side_effects && !writes {
+        eprintln!("evidence: --side-effects sends the writes tests/live.yaml gives a side effect, so it needs --writes");
+        return 2;
+    }
     let scripts = args
         .get("scripts")
         .map(PathBuf::from)
@@ -404,6 +573,19 @@ pub fn main(argv: &[String]) -> i32 {
                     let script = scripts.join(format!("{}.sh", layer));
                     let mut command = Command::new("bash");
                     command.arg(&script).arg(&dir_s);
+                    // `--writes`: the live layer sends the writes the
+                    // workspace declares, under the user's consent; off by
+                    // default, so a plain evidence run sends none.
+                    let with_writes = layer == "live" && writes;
+                    if with_writes {
+                        command.arg("--writes");
+                    }
+                    // `--side-effects`: the second switch, for the writes
+                    // tests/live.yaml gives a side effect.
+                    let with_effects = with_writes && side_effects;
+                    if with_effects {
+                        command.arg("--side-effects");
+                    }
                     // The wrappers call back into the binary. Left to
                     // their own resolution they take the bootstrap cache
                     // before PATH, which can hold a far older binary than
@@ -412,7 +594,16 @@ pub fn main(argv: &[String]) -> i32 {
                     if crate::env::is_unset("BIN") {
                         command.env(crate::env::name("BIN"), &this_exe);
                     }
-                    (format!("{}.sh {}", layer, dir_s), run_with(&mut command))
+                    (
+                        format!(
+                            "{}.sh {}{}{}",
+                            layer,
+                            dir_s,
+                            if with_writes { " --writes" } else { "" },
+                            if with_effects { " --side-effects" } else { "" }
+                        ),
+                        run_with(&mut command),
+                    )
                 }
                 "conformance" => (
                     format!("{} validate {} --json", crate::bin_name(), dir_s),
@@ -497,8 +688,34 @@ pub fn main(argv: &[String]) -> i32 {
         let log_rel = format!("{}/{}.log", run_rel, layer);
         let log_file = run_dir.join(format!("{}.log", layer));
         let _ = crate::factory_io::write_in_place(&dir, &log_rel, result.out.as_bytes());
-        let status = status_for(result.code);
+        let lines: Vec<&str> = result.out.split('\n').collect();
+        // A write run refused before anything was sent exercised nothing:
+        // not_run, with the refusal's code as the reason, never a pass.
+        let writes_refused = (layer == "live")
+            .then(|| {
+                let re =
+                    Regex::new(r"^live: writes refused: (\S+(?: [0-9a-f]{64})?)(?::| —)").unwrap();
+                lines.iter().find_map(|l| {
+                    re.captures(l)
+                        .map(|m| (m[1].to_string(), l.trim().to_string()))
+                })
+            })
+            .flatten()
+            .filter(|_| result.code != 0);
+        let status = if writes_refused.is_some() {
+            "not_run"
+        } else {
+            status_for(result.code)
+        };
         let mut entry = obj();
+        if layer == "live" {
+            entry.insert("writes_enabled".into(), Value::Bool(writes));
+            // Only when it was asked for, so a run without it keeps the
+            // evidence it wrote before.
+            if side_effects {
+                entry.insert("side_effects_enabled".into(), Value::Bool(true));
+            }
+        }
         entry.insert("status".into(), Value::from(status));
         entry.insert("command".into(), Value::from(command));
         entry.insert("exit_code".into(), Value::from(result.code));
@@ -508,7 +725,6 @@ pub fn main(argv: &[String]) -> i32 {
         );
         entry.insert("findings".into(), Value::Array(vec![]));
         let mut findings: Vec<String> = Vec::new();
-        let lines: Vec<&str> = result.out.split('\n').collect();
 
         match layer {
             "compose" => {
@@ -645,6 +861,16 @@ pub fn main(argv: &[String]) -> i32 {
                             }
                         }
                     }
+                }
+                if layer == "live" {
+                    live_writes_evidence(
+                        &dir,
+                        &lines,
+                        &ops_in_doc,
+                        &mut per_op,
+                        &mut entry,
+                        &mut findings,
+                    );
                 }
                 // Per-status error coverage (ADR 0077): `SERVED: <case> <op>
                 // <code>` is a status a passing case saw answer that
@@ -969,6 +1195,10 @@ pub fn main(argv: &[String]) -> i32 {
 
         if status != "pass" {
             let reason = match status {
+                "not_run" if writes_refused.is_some() => {
+                    let (code, line) = writes_refused.clone().unwrap_or_default();
+                    format!("{} ({})", code, line)
+                }
                 "not_run" => lines
                     .iter()
                     .find(|l| {

@@ -1995,12 +1995,17 @@ fn header_matcher(cred: &Option<(String, String)>) -> Option<Value> {
 
 /// The flags this verb accepts; dispatch refuses any other (ADR 0097).
 pub const FLAGS: Flags = Flags {
-    boolean: &["force", "dry-run", "json"],
+    boolean: &["force", "dry-run", "json", "live"],
     valued: &["op", "status"],
 };
 
 pub fn main(argv: &[String]) -> i32 {
     let args = Args::parse(argv, &FLAGS);
+    // `--live` (ADR 0143): the live suite's first draft, reached through
+    // `live.sh --draft` once its credential check passed.
+    if args.has("live") {
+        return crate::cmd::live_draft::main(&args);
+    }
     let dir = Path::new(&args.dir()).to_path_buf();
     let only: Vec<String> = args.all("op");
     let force = args.has("force");

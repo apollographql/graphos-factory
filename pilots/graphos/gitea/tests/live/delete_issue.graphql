@@ -1,0 +1,5 @@
+mutation($index: ID!) {
+  gitea_deleteIssue(owner: "fixture", repo: "fixture-repo", index: $index) {
+    success
+  }
+}

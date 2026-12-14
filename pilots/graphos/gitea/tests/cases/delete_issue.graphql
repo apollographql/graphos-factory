@@ -1,0 +1,12 @@
+# The delete of issue #2, the one a create in the seeded instance makes:
+# the stub answers 204 with no body, as Gitea does, and the field answers
+# success: true.
+mutation {
+  gitea_deleteIssue(
+    owner: "fixture"
+    repo: "fixture-repo"
+    index: 2
+  ) {
+    success
+  }
+}

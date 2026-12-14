@@ -1,0 +1,33 @@
+{
+  "contract_version": 2,
+  "decision": {
+    "id": "D-pd1n3v",
+    "slug": "live-write-target-the-ci-gitea",
+    "title": "Live write target: the CI Gitea",
+    "status": "resolved",
+    "date": "2026-11-17",
+    "choices": [
+      {
+        "id": "approve",
+        "label": "approve"
+      },
+      {
+        "id": "reject",
+        "label": "reject"
+      }
+    ],
+    "resolution": {
+      "chosen": [
+        "approve"
+      ],
+      "note": "approved by the user in chat 2026-11-17",
+      "by": "user",
+      "at": "2026-11-17"
+    },
+    "write_target": {
+      "kind": "sandbox",
+      "host": "127.0.0.1:3000",
+      "identity": "fixture"
+    }
+  }
+}

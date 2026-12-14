@@ -1,0 +1,29 @@
+{
+  "contract_version": 2,
+  "decision": {
+    "id": "D-gihfnk",
+    "slug": "approve-the-live-write-plan",
+    "title": "Approve the live write plan",
+    "status": "resolved",
+    "date": "2026-11-17",
+    "choices": [
+      {
+        "id": "approve",
+        "label": "approve"
+      },
+      {
+        "id": "reject",
+        "label": "reject"
+      }
+    ],
+    "resolution": {
+      "chosen": [
+        "approve"
+      ],
+      "note": "approved by the user in chat 2026-11-17 after reading the dry-run plan",
+      "by": "user",
+      "at": "2026-11-17"
+    },
+    "write_plan_hash": "24884ca2d9778eb6e8352a7c2d2db3fe8540f5a53a4b19e58ff174a97887f7ee"
+  }
+}

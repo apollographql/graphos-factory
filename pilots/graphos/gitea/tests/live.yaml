@@ -8,7 +8,16 @@
 # every selected operation runs live here, the write included (D-0008). No
 # third party and no shared account are involved.
 #
-#   scripts/live.sh pilots/graphos/gitea
+# The writes run only with `live.sh --writes`, inside the `issue` lifecycle
+# below: create_issue makes an issue, created_issue reads that very issue
+# back (its index chained from the create), and delete_issue removes it at
+# teardown, whatever the run's verdict (D-mwcjls). The target is the job's own
+# instance (sandbox), bound by the login the identity case reads, and every
+# write is pinned to the `fixture` owner. A plain run sends no write and
+# reports these cases as not run.
+#
+#   scripts/live.sh pilots/graphos/gitea            # the reads
+#   scripts/live.sh pilots/graphos/gitea --writes   # and the issue lifecycle
 # Every selected operation is a case below; nothing is excluded. The one
 # relationship field, Gitea_RepositoryMeta.ownerUser, has its own case.
 #
@@ -53,13 +62,33 @@ cases:
       | (.number | tonumber) == 1 and .title == "First fixture issue" and .state == "open"
         and .user.login == "fixture" and (.labels | type) == "array" and .pullRequest == null
   - name: create_issue
-    safety: write   # against the job's own throwaway instance (D-0008)
+    safety: write   # against the job's own throwaway instance (D-0008); the issue lifecycle's create
     # The created issue comes back with the requested title, body and label.
     require: >
       .data.gitea_createIssue
       | .title == "Live smoke" and .body == "Created by tests/live.yaml." and .state == "open"
         and (.number | tonumber) >= 2 and .user.login == "fixture"
         and (.labels | map(.name) | index("bug") != null)
+  - name: created_issue
+    safety: read
+    # The issue the create just made, read back by the index it answered.
+    variables:
+      index:
+        from: create_issue
+        path: .data.gitea_createIssue.number
+    require: >
+      .data.gitea_issue
+      | .title == "Live smoke" and .state == "open" and (.number | tonumber) >= 2
+  - name: delete_issue
+    safety: write
+    # The cleanup: it runs at teardown, in reverse creation order, on every
+    # exit path, and removes the issue create_issue made.
+    variables:
+      index:
+        from: create_issue
+        path: .data.gitea_createIssue.number
+    require: >
+      .data.gitea_deleteIssue.success == true
   - name: current_user
     safety: read
     require: >
@@ -79,5 +108,20 @@ cases:
       .data.gitea_issue.repository
       | .owner == "fixture" and .ownerUser != null
         and .ownerUser.login == .owner and .ownerUser.id != null
+
+writes:
+  target: sandbox   # the CI job's own Gitea instance, discarded after the job
+  identity:
+    from: current_user
+    path: .data.gitea_currentUser.login
+  scope:
+    - argument: owner
+      value: fixture
+lifecycles:
+  - name: issue
+    create: create_issue
+    id: .data.gitea_createIssue.number
+    steps: [created_issue]
+    cleanup: delete_issue
 
 exclusions: []

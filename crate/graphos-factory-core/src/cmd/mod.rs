@@ -13,10 +13,14 @@ pub mod inventory_links;
 pub mod inventory_supplement;
 pub mod links;
 pub mod lint;
+pub mod live_check;
+pub mod live_draft;
+pub mod live_writes;
 pub mod lock;
 pub mod probe;
 pub mod reconcile;
 pub mod render;
+pub mod samples;
 pub mod scaffold;
 pub mod selection;
 pub mod selection_review;
@@ -67,8 +71,12 @@ pub const COMMANDS: &[(&str, Entry)] = &[
     ("probe", probe::main),
     ("infer", infer::main),
     ("fixtures", fixtures::main),
+    ("samples", samples::main),
     ("evidence", evidence::main),
     ("auth-env", util::auth_env),
+    ("base-url", samples::base_url),
+    ("live-check", live_check::main),
+    ("live-writes", live_writes::main),
     ("yaml2json", util::yaml2json),
     ("error-statuses", util::error_statuses),
     ("version", version),
@@ -124,8 +132,22 @@ pub fn flags(command: &str, verb: Option<&str>) -> Option<&'static Flags> {
         ("probe", _) => &probe::FLAGS,
         ("infer", _) => &infer::FLAGS,
         ("fixtures", _) => &fixtures::FLAGS,
+        ("samples", Some("import")) => &samples::IMPORT_FLAGS,
+        ("samples", Some("status")) => &samples::STATUS_FLAGS,
         ("evidence", _) => &evidence::FLAGS,
-        ("auth-env", _) | ("error-statuses", _) | ("yaml2json", _) | ("version", _) => &Flags::NONE,
+        ("live-check", Some("candidate")) => &live_check::CANDIDATE_FLAGS,
+        ("live-check", Some("excerpt")) => &live_check::EXCERPT_FLAGS,
+        ("live-writes", Some("classify" | "ledger-append")) => &live_writes::NONE_FLAGS,
+        ("live-writes", Some("snapshot")) => &live_writes::SNAPSHOT_FLAGS,
+        ("live-writes", Some("plan" | "snapshot-check")) => &live_writes::PLAN_FLAGS,
+        ("live-writes", Some("target")) => &live_writes::TARGET_FLAGS,
+        ("live-writes", Some("ledger-list")) => &live_writes::LIST_FLAGS,
+        ("live-writes", Some("ledger-remove")) => &live_writes::REMOVE_FLAGS,
+        ("auth-env", _)
+        | ("base-url", _)
+        | ("error-statuses", _)
+        | ("yaml2json", _)
+        | ("version", _) => &Flags::NONE,
         _ => return crate::target::command(command).and_then(|(_, c)| (c.flags)(verb)),
     })
 }

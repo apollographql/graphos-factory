@@ -1,13 +1,13 @@
 {
   "contract_version": 2,
-  "commit": "c5dbe65c",
-  "run_at": "2026-10-07T15:49:32.423Z",
+  "commit": "a1266201-dirty",
+  "run_at": "2026-11-17T21:32:24.825Z",
   "toolchain": {
     "rover": "0.41.0",
     "federation": "2.15.2",
     "connect_spec": "v0.4",
     "wiremock": "3.13.2",
-    "service_factory": "0.10.1",
+    "service_factory": "0.11.0",
     "router": "2.17.0",
     "java": "26.0.2.1"
   },
@@ -16,32 +16,32 @@
       "status": "pass",
       "command": "compose.sh pilots/graphos/gitea",
       "exit_code": 0,
-      "log": ".factory/evidence/runs/2026-10-07T15-49-32-423Z/compose.log",
+      "log": ".factory/evidence/runs/2026-11-17T21-32-24-825Z/compose.log",
       "findings": [
         "compose: Rover 0.41.0, federation 2.15.2, connect v0.4",
-        "compose: pass —      544 lines of supergraph SDL"
+        "compose: pass —      564 lines of supergraph SDL"
       ]
     },
     "connector_unit": {
       "status": "pass",
       "command": "unit.sh pilots/graphos/gitea",
       "exit_code": 0,
-      "log": ".factory/evidence/runs/2026-10-07T15-49-32-423Z/unit.log",
+      "log": ".factory/evidence/runs/2026-11-17T21-32-24-825Z/unit.log",
       "findings": [
-        "TEST RESULTS: SUCCESSFUL 51  passed; 0 failed; 0 skipped"
+        "TEST RESULTS: SUCCESSFUL 56  passed; 0 failed; 0 skipped"
       ],
-      "cases": 51,
+      "cases": 56,
       "failed": 0
     },
     "wiremock_e2e": {
       "status": "pass",
       "command": "e2e.sh pilots/graphos/gitea",
       "exit_code": 0,
-      "log": ".factory/evidence/runs/2026-10-07T15-49-32-423Z/e2e.log",
+      "log": ".factory/evidence/runs/2026-11-17T21-32-24-825Z/e2e.log",
       "findings": [
-        "e2e: 22 passed, 0 failed"
+        "e2e: 25 passed, 0 failed"
       ],
-      "cases": 22,
+      "cases": 25,
       "failed": 0,
       "error_coverage": {
         "get:/repos/search": {
@@ -105,6 +105,17 @@
             "404"
           ],
           "not_run": []
+        },
+        "delete:/repos/{owner}/{repo}/issues/{index}": {
+          "documented": [
+            "403",
+            "404"
+          ],
+          "executed": [
+            "403",
+            "404"
+          ],
+          "not_run": []
         }
       },
       "case_proofs": {
@@ -146,9 +157,9 @@
       "status": "pass",
       "command": "graphos-factory serialization (in-process, same-run)",
       "exit_code": 0,
-      "log": ".factory/evidence/runs/2026-10-07T15-49-32-423Z/serialization.log",
+      "log": ".factory/evidence/runs/2026-11-17T21-32-24-825Z/serialization.log",
       "findings": [
-        "pass  47 of 47 required outbound assertion(s) executed and proven",
+        "pass  50 of 50 required outbound assertion(s) executed and proven",
         "pass  2 of 2 required outbound assertion(s) executed and proven",
         "pass  16 of 16 required outbound assertion(s) executed and proven",
         "pass  1 of 1 required outbound assertion(s) executed and proven"
@@ -162,19 +173,19 @@
       "status": "pass",
       "command": "graphos-factory validate pilots/graphos/gitea --json",
       "exit_code": 0,
-      "log": ".factory/evidence/runs/2026-10-07T15-49-32-423Z/conformance.log",
+      "log": ".factory/evidence/runs/2026-11-17T21-32-24-825Z/conformance.log",
       "findings": [
-        "31 bodies conform, 0 do not, 8 unchecked, 3 waived"
+        "31 bodies conform, 0 do not, 8 unchecked, 7 waived"
       ],
       "oracle": "swagger.json",
-      "cases": 42,
+      "cases": 46,
       "failed": 0
     },
     "lint": {
       "status": "pass",
       "command": "graphos-factory lint pilots/graphos/gitea --json --skip-evidence",
       "exit_code": 0,
-      "log": ".factory/evidence/runs/2026-10-07T15-49-32-423Z/lint.log",
+      "log": ".factory/evidence/runs/2026-11-17T21-32-24-825Z/lint.log",
       "findings": [
         "warn [pagination-bounds-unknown] get:/repos/search: `limit` has no documented default or maximum in the source; state 'no documented maximum' in the argument doc comment (schema-authoring.md)",
         "warn [pagination-bounds-unknown] get:/repos/{owner}/{repo}/issues: `limit` has no documented default or maximum in the source; state 'no documented maximum' in the argument doc comment (schema-authoring.md)"
@@ -184,10 +195,10 @@
       "status": "pass",
       "command": "graphos-factory spans json-accounting pilots/graphos/gitea --json --check",
       "exit_code": 0,
-      "log": ".factory/evidence/runs/2026-10-07T15-49-32-423Z/json_accounting.log",
+      "log": ".factory/evidence/runs/2026-11-17T21-32-24-825Z/json_accounting.log",
       "findings": [],
       "counts": {
-        "total_fields": 140,
+        "total_fields": 192,
         "json_fields": 0,
         "accounted": 0,
         "unaccounted": 0,
@@ -198,14 +209,15 @@
       }
     },
     "live": {
+      "writes_enabled": false,
       "status": "not_run",
       "command": "live.sh pilots/graphos/gitea",
       "exit_code": 3,
-      "log": ".factory/evidence/runs/2026-10-07T15-49-32-423Z/live.log",
+      "log": ".factory/evidence/runs/2026-11-17T21-32-24-825Z/live.log",
       "findings": [
-        "live: GITEA_TOKEN is not set — skipping live smoke (not_run)"
+        "live: credential-unset: GITEA_TOKEN is not set, and no provider is configured for it (GITEA_TOKEN_CMD, GITEA_TOKEN_OAUTH_TOKEN_URL) — skipping live smoke (not_run)"
       ],
-      "reason": "live: GITEA_TOKEN is not set — skipping live smoke (not_run)"
+      "reason": "live: credential-unset: GITEA_TOKEN is not set, and no provider is configured for it (GITEA_TOKEN_CMD, GITEA_TOKEN_OAUTH_TOKEN_URL) — skipping live smoke (not_run)"
     }
   },
   "operations": {
@@ -256,18 +268,27 @@
       "e2e": "pass",
       "conformance": "pass",
       "live": "not_run"
+    },
+    "delete:/repos/{owner}/{repo}/issues/{index}": {
+      "unit": "pass",
+      "e2e": "pass",
+      "conformance": "waived",
+      "live": "not_run"
     }
   },
   "inputs": {
-    "digest": "11a4f30d68ab2695068f4b404b3155f3662ddd993d56a336268df4ec68784200",
+    "digest": "1f4edd3c4b759369431c7e32bd57c757fafa46c7332b82136b37af0a0ecddd73",
     "files": {
       ".factory/decisions.json": "fd4507d246a470b930c63b53df99ae3e77c3bcf16be4e0c56eb185cab1e561a7",
+      ".factory/decisions/D-gihfnk-approve-the-live-write-plan.json": "3d280e8360eeb50190be79d0006281dc9b6d92eccf50cd548ae0970b6024873a",
+      ".factory/decisions/D-mwcjls-select-delete-issue-as-the-cleanup-of.json": "3284252c8c10d219d5dc093e9f5df4bc089a0be46e19eeda9ac8b0380531143a",
+      ".factory/decisions/D-pd1n3v-live-write-target-the-ci-gitea.json": "5eaea3ada1490284f05da68f33f02231c9e285e976a0a92928ee2baa194e0884",
       ".factory/findings.json": "2111b49d22ce10b0e2b8d13de4897130cf70e6d3024f47692d4587a12d77e540",
       ".factory/inventory.json": "9761bd91d63af6ff8c95be766934e73e4bd1b879f5c0489f9ce51c00753e60a4",
-      ".factory/selection.yaml": "10e47ca30596ddfd7d000d3bc9758c251dad47c542256149df890172595c6eef",
+      ".factory/selection.yaml": "f781ef3aa1053a4daeb46ef7c22c6483ccf87c09c13ffdd52f314b96f95f6fc5",
       ".factory/sources.lock.yaml": "ea83b9d901dfefa74ce4f43bf556ceb42a3b4944bcc22136365d949c362d12aa",
       ".factory/workspace.yaml": "960639378f730928a728c6c9068b9356d319ed9e07e1ea00990bb9ed89c3f945",
-      "gitea.graphql": "7561193915b73cdb38765d8a918997a41c982c96ff3fd9728de5d9e8258b4bee",
+      "gitea.graphql": "84131aa42332861c6ed662126623d9cc958d8e18974fd30083d9e5300e86976f",
       "supergraph.yaml": "df02a87032386bb3230810120dd352ffa6a86851edd27e7c4f128e6d48ce72d5",
       "swagger.json": "169cdd230430d55ceb2efb02c5480a4c0576f69fb2c68a799e702fd742a9a882",
       "template.yaml": "721817ad66ee59abe1c7fc553a27ca7a4d7ed9f3233c24e4c5ed51d215a51cc6",
@@ -289,6 +310,12 @@
       "tests/cases/create_issue_nulls.graphql": "6582e696fb724c7e82bd5d0bd1b0cd09fde3fa4b26b74bfa3e560a76c3ec96b0",
       "tests/cases/current_user.expected.json": "75222ed17879a8013a74a269795ba5bc8ef6b4931b6b11001a01af55475129ec",
       "tests/cases/current_user.graphql": "835b2c3c836f8b2be3e735895def9ba2b9f48d06e8a487b7696a9b62ab0eec2f",
+      "tests/cases/delete_issue.expected.json": "f93ff3f6829e1ea161fd13009d14b3a4f9a5b9f061d4d891c6dc014287ae447e",
+      "tests/cases/delete_issue.graphql": "927572baf235695f9ca1a4dcfb3223546efa508dacfaee9ad8075a6e11da6ea1",
+      "tests/cases/delete_issue_403.expected.json": "b585cf0ed95f633b3e05a15baa79f87b277ccf1e5275d0ee5ae84aaf08642563",
+      "tests/cases/delete_issue_403.graphql": "0bf524625a432a9aadcd31260f8227d3a00742c230ebdf790aeb292e6b30f771",
+      "tests/cases/delete_issue_404.expected.json": "e718700e2fee9ced9d3b440290fbeef43b01d5f0af3d8051633880e726c6c739",
+      "tests/cases/delete_issue_404.graphql": "2d8a057eb0ba0fc709e915aadd2c594b8f584b013dd355418f25c2c289fa0ff8",
       "tests/cases/issue.expected.json": "f5445c30c9e5423ba48604ce5fe3ae6b0cc49a5c5803b886c34f1ba288013ee2",
       "tests/cases/issue.graphql": "964cf756f74f6ab21e797d70add15dd76943a6eb5b366cfcbf29e53888a56cc8",
       "tests/cases/issue_404.expected.json": "dec94caaf062d6050235b1868f9cb8f8781b58c737f63ae5957a2c20efef7f3e",
@@ -324,6 +351,9 @@
       "tests/fixtures/mappings/create_issue_minimal.json": "030e1ad73df86d2d95a70c2f5aa7eef2aa461336354470107bd219ba533e4792",
       "tests/fixtures/mappings/create_issue_nulls.json": "283e18d661ba02b75d9efb4441045ba6032290358419f0227b92243fbc4a4755",
       "tests/fixtures/mappings/current_user.json": "d5b1d18eea003b05db56f0817cc5eaf18ec366315f018d04493541efbf7d7d3b",
+      "tests/fixtures/mappings/delete_issue.json": "43c19ce0e06499d96a3ffd9921b8e35f30ee8a3a4fc8207c7cffccf916c5edd5",
+      "tests/fixtures/mappings/delete_issue_403.json": "e358afc8a479cb737529d5ad0430487d189f1712323a0e44bd174c5ce5f1f4d9",
+      "tests/fixtures/mappings/delete_issue_404.json": "e673b36a08829222aad267e68425658eecd73450683749f9fe3156d734c9ee1e",
       "tests/fixtures/mappings/issue.json": "9dd848127a1368308059813e9a1ee1a684cdb30b572f25429955a0d614060210",
       "tests/fixtures/mappings/issue_404.json": "7b3e759606ee2d8b010915b9a5198266c06912d878ce513f2088cd415696d2df",
       "tests/fixtures/mappings/list_issues.json": "a1e9b1ca28d631b04235b8b8e2425d91cdd9a1092e2883fdb44653dfcdf42f80",
@@ -337,10 +367,12 @@
       "tests/fixtures/mappings/user_404.json": "b3be415fd6cb05d8bd9ad4f55539de0bf5b15f1aebc1b7c958614f4e908a32f1",
       "tests/fixtures/mappings/user_empty_segment.json": "eb18acfe0d024d234c25b62eeca4b9adb28d2fabcd94f0076fae2da9c9d83e4d",
       "tests/fixtures/mappings/version.json": "31c0872ccffe277598cdc821893444db79e656b15df3e8d16502ef7a026087ea",
-      "tests/gitea.connector.yaml": "fdd3259877c55b0537e3c5e8315c7448c823b920837fad26c803f1687a51312a",
-      "tests/live.yaml": "5d9426f99c8fe7db3cde3ddd0d8fff4326ec0a34f67a4d9d62e18bca0a60f834",
+      "tests/gitea.connector.yaml": "6027e0ec05d458fc7fdce1c34ab86810559932487d3a4f36f545c8ebcd32b79d",
+      "tests/live.yaml": "e2956ad8df9089d241a6a1accba96a49b0ccfbaeffc83a88d1f460e0710a1b98",
       "tests/live/create_issue.graphql": "1f7dc5471efae1b10957264006f735f8508d3a939ef6a4463f04ee96df502eb6",
+      "tests/live/created_issue.graphql": "391196fc26f1930818f098fc1641984d5771768408134deccaf30b9ee0fc1322",
       "tests/live/current_user.graphql": "9b306cbc004e739a308240fcf3c8025971065b014afe13f4c84695293b4500db",
+      "tests/live/delete_issue.graphql": "5b24612a3c20537b7c244b92af068539cf840c592e42681ce770c6223adaa075",
       "tests/live/issue.graphql": "6e6d9d560660331eda66cdb538e9ddefce28302db50a0b0b7163235a3732b841",
       "tests/live/issue_repository_owner.graphql": "6b4bbd1b3376c2664fe6cb953af19812da98f60136bb271b355a01d94d9660cb",
       "tests/live/list_issues.graphql": "62cbcf18eabe8a29b64b3906b86a3a9310a023d474f5097fa8bca527c757dd29",

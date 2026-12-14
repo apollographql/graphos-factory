@@ -176,9 +176,9 @@ fn every_command_and_verb_answers_help_without_touching_the_workspace() {
             count += 1;
         }
     }
-    // The core's 28 commands and 29 verbs, each with both spellings; a
+    // The core's 32 commands and 41 verbs, each with both spellings; a
     // target's commands are its own suite's.
-    assert_eq!(count, 114);
+    assert_eq!(count, 146);
     assert_eq!(changed(&bytes, &tree(ws.path())), Vec::<String>::new());
 }
 

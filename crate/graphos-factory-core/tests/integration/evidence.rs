@@ -153,6 +153,32 @@ fn live_exclusions_become_excluded_operations_with_their_reason() {
     assert!(ev.get("target_evidence_layers").is_none(), "{}", ev);
 }
 
+/// The live layer's two credential reasons reach latest.json word for word,
+/// after the credentials-file line live.sh prints first, and both are
+/// `not_run`: the connector was never exercised.
+#[test]
+fn the_credential_reasons_land_in_evidence_intact() {
+    for line in [
+        "live: credential-unset: PASS_TOKEN is not set, and no provider is configured for it (PASS_TOKEN_CMD, PASS_TOKEN_OAUTH_TOKEN_URL) — skipping live smoke (not_run)",
+        "live: credential-provider-failed: PASS_TOKEN from oauth refresh_token grant (PASS_TOKEN_OAUTH_TOKEN_URL): the token endpoint answered HTTP 400: {\"error\":\"invalid_grant\"} — skipping live smoke (not_run)",
+    ] {
+        let (ws, scripts) = setup(&format!(
+            "echo 'live: loaded 3 variable(s) from /x/smoke.env (values not shown)'; echo '{}'; exit 3",
+            line
+        ));
+        let (code, ev) = run(
+            ws.path(),
+            scripts.path(),
+            "conformance,lint,json_accounting",
+        );
+        assert_eq!(code, 0, "not_run is not a failure");
+        let live = &ev["layers"]["live"];
+        assert_eq!(live["status"], "not_run", "{}", live);
+        assert_eq!(live["reason"], line, "{}", live);
+        assert_eq!(ev["operations"]["get:/widgets"]["live"], "not_run");
+    }
+}
+
 #[test]
 fn an_uncovered_operation_stays_n_a_and_a_not_run_live_layer_records_nothing_per_operation() {
     let (ws, scripts) =
@@ -1250,6 +1276,10 @@ fn evidence_records_the_files_its_layers_read() {
     .map(|s| s.to_string())
     .collect();
     files_under(ws.path(), "tests", &mut expected);
+    // The decision records added as their own files.
+    if ws.path().join(".factory/decisions").is_dir() {
+        files_under(ws.path(), ".factory/decisions", &mut expected);
+    }
     expected.sort();
     let keys: Vec<String> = files.keys().cloned().collect();
     assert_eq!(keys, expected);

@@ -49,6 +49,13 @@ pub const USAGE: &str = "usage: graphos-factory-core decisions <list|add|resolve
           [--secret-field 'Type.field|disposition|reason']…   (disposition: expose or exclude; secret-field-exposed)
           [--foreign-type NAME]…   (a type another subgraph owns, declared here under its owner's name; read only
           on a resolved record, and only by a target that lets a schema declare one)
+          [--write-target 'kind|host|identity:VALUE' | 'kind|host|host-only']   where a live run may write (kind sandbox
+          or scratch, host[:port] of the real base URL); [--write-plan HASH]   an approved live write plan
+          (the hash live.sh prints for its write plan); [--write-effect 'OPERATION|EFFECT' [--effect-argument
+          PATH=VALUE]…]   one side-effecting operation a live run may send (EFFECT external, irreversible or
+          residue; each literal argument it is sent with, as the write plan's dry run prints them); with any
+          of the three, add sets the choices approve and reject itself (no --choice), and the record counts
+          only once the user resolves it with --chosen approve
   resolve [workspace] --id D-id [--chosen N]… [--note TEXT] [--decision TEXT] [--by user|agent] [--force]   --by defaults to agent
           --chosen takes a choice's id, or its exact label when exactly one choice has that label
   reopen  [workspace] --id D-id [--json]   clear a resolved or superseded decision's answer; status back to open
@@ -241,6 +248,37 @@ fn print_decision(d: &Value) {
         if let Some(note) = json::get_str(res, "note") {
             println!("             → {}", note);
         }
+    }
+    if let Some(t) = json::get(d, "write_target") {
+        println!(
+            "             write target: {} {} ({})",
+            json::get_str(t, "kind").unwrap_or(""),
+            json::get_str(t, "host").unwrap_or(""),
+            match json::get_str(t, "identity") {
+                Some(v) => format!("identity {}", v),
+                None => "host only".to_string(),
+            }
+        );
+    }
+    if let Some(h) = json::get_str(d, "write_plan_hash") {
+        println!("             write plan: {}", h);
+    }
+    if let Some(e) = json::get(d, "write_effect") {
+        let args: Vec<String> = json::get_obj(e, "arguments")
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| format!("{}={}", k, v.as_str().unwrap_or("")))
+            .collect();
+        println!(
+            "             write effect: {} on {}{}",
+            json::get_str(e, "effect").unwrap_or(""),
+            json::get_str(e, "operation").unwrap_or(""),
+            if args.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", args.join(", "))
+            }
+        );
     }
 }
 
@@ -466,6 +504,10 @@ pub const ADD_FLAGS: Flags = Flags {
         "json-reason",
         "null-handling",
         "foreign-type",
+        "write-target",
+        "write-plan",
+        "write-effect",
+        "effect-argument",
         "slug",
         "after",
         "amends",
@@ -635,9 +677,35 @@ fn add(argv: &[String]) -> i32 {
     let Some(title) = args.get("title") else {
         return usage("add: --title is required");
     };
-    let choices = match collect_choices(&args) {
-        Ok(choices) => choices,
-        Err(e) => return fail(&e),
+    let consent = args.has("write-target") || args.has("write-plan") || args.has("write-effect");
+    if consent && (args.has("choice") || args.has("multiple")) {
+        return fail(
+            "add: a record with --write-target, --write-plan or --write-effect has exactly the choices approve and reject, which add sets itself; drop --choice and --multiple",
+        );
+    }
+    if args.has("effect-argument") && !args.has("write-effect") {
+        return fail(
+            "add: --effect-argument names a literal a --write-effect operation is sent with; give --write-effect 'OPERATION|EFFECT' too",
+        );
+    }
+    let choices = if consent {
+        vec![
+            Choice {
+                id: decisions::CONSENT_APPROVE.to_string(),
+                label: decisions::CONSENT_APPROVE.to_string(),
+                detail: None,
+            },
+            Choice {
+                id: decisions::CONSENT_REJECT.to_string(),
+                label: decisions::CONSENT_REJECT.to_string(),
+                detail: None,
+            },
+        ]
+    } else {
+        match collect_choices(&args) {
+            Ok(choices) => choices,
+            Err(e) => return fail(&e),
+        }
     };
     let omits = match collect_omits(&args) {
         Ok(omits) => omits,
@@ -677,6 +745,26 @@ fn add(argv: &[String]) -> i32 {
             return fail(&e);
         }
     }
+    let write_target = match args.get("write-target").map(decisions::parse_write_target) {
+        Some(Ok(t)) => Some(t),
+        Some(Err(e)) => return fail(&e),
+        None => None,
+    };
+    let write_plan_hash = match args.get("write-plan") {
+        Some(h) => match decisions::check_plan_hash(h) {
+            Ok(()) => Some(h.to_string()),
+            Err(e) => return fail(&e),
+        },
+        None => None,
+    };
+    let write_effect = match args
+        .get("write-effect")
+        .map(|s| decisions::parse_write_effect(s, &args.all("effect-argument")))
+    {
+        Some(Ok(e)) => Some(e),
+        Some(Err(e)) => return fail(&e),
+        None => None,
+    };
     let resolving =
         args.has("resolved") || args.has("chosen") || args.has("note") || args.has("decision");
     let resolution = if resolving {
@@ -715,6 +803,9 @@ fn add(argv: &[String]) -> i32 {
         slug: args.get("slug").map(str::to_string),
         after: args.all("after"),
         amends: args.all("amends"),
+        write_target,
+        write_plan_hash,
+        write_effect,
     };
     if new.resolution.is_none()
         && !(new.omits.is_empty()
@@ -733,6 +824,13 @@ fn add(argv: &[String]) -> i32 {
     if !new.foreign_types.is_empty() && !crate::target::active().foreign_types {
         eprintln!(
             "decisions: note: this workspace's target gives every type the workspace's prefix, so no rule reads --foreign-type here; the record is kept"
+        );
+    }
+    if (new.write_target.is_some() || new.write_plan_hash.is_some() || new.write_effect.is_some())
+        && new.resolution.as_ref().and_then(|r| r.by.as_deref()) != Some("user")
+    {
+        eprintln!(
+            "decisions: note: a --write-target, --write-plan or --write-effect counts only once the user resolves the record with approve (`decisions resolve --id … --chosen approve --by user`, or the panel); live.sh --writes ignores it until then"
         );
     }
     warn_required_omits(&dir, &new.omits);

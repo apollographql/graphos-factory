@@ -91,6 +91,7 @@
         "retrieved_at": { "type": "string" },
         "operations": { "type": "array", "items": { "type": "string" } },
         "credential": { "type": "string", "description": "The environment variable's name, never its value." },
+        "cases": { "type": "array", "items": { "type": "string" }, "description": "Present when the requests were recorded during live test runs (`graphos-factory-core samples import`, through `live.sh --record`): the live cases that made them. An entry without it is a hand probe's." },
         "note": { "type": "string" }
       }
     }

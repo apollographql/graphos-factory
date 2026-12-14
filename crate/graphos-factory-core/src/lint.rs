@@ -9739,6 +9739,43 @@ fn lint_evidence(
     }
 }
 
+/// tests/live.yaml's writes (ADR 0144): the computed class against
+/// `safety:` (`live-safety-mismatch`, a warning: live.sh acts on the class),
+/// and the `writes:` / `lifecycles:` contract `live.sh --writes` enforces. A
+/// write in no lifecycle is a warning, since a plain run never sends it;
+/// every other breach is an error, since --writes refuses the whole run on it.
+fn lint_live_writes(dir: &Path, findings: &mut Findings) {
+    let ctx = match crate::cmd::live_writes::load(dir, None) {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    for (case, label, write, reason) in crate::cmd::live_writes::safety_mismatches(&ctx) {
+        findings.warn(
+            "live-safety-mismatch",
+            if write {
+                format!(
+                    "live case {} says `safety: {}` but is a write ({}); live.sh acts on the computed class and sends it only with --writes — label it write",
+                    case, label, reason
+                )
+            } else {
+                format!(
+                    "live case {} says `safety: {}` but is a read (a query whose operations the inventory reads as reads); live.sh sends it on every run — label it read",
+                    case, label
+                )
+            },
+            Some("live.yaml"),
+            None,
+        );
+    }
+    for v in ctx.contract().violations {
+        if v.rule == "live-write-no-lifecycle" {
+            findings.warn(v.rule, v.message, Some("live.yaml"), None);
+        } else {
+            findings.error(v.rule, v.message, Some("live.yaml"), None);
+        }
+    }
+}
+
 /// tests/live.yaml itself: every case has its document, every exclusion
 /// names one selected operation or one relationship field and gives a
 /// reason, and every relationship field is a live case or a `field:`
@@ -9857,6 +9894,7 @@ fn lint_live(
             }
         }
     }
+    lint_live_writes(dir, findings);
     // `link-live-unaccounted` (ADR 0106): `live-unaccounted` reads evidence
     // rows, and a relationship field has none, so every one is a live case
     // that selects it on its host type or a `field:` exclusion. An

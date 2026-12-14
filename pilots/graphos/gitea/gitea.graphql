@@ -978,6 +978,12 @@ type Query {
     )
 }
 
+"The answer of a delete whose API answers 204 with no body."
+type Gitea_DeletionResult {
+  "True when the API accepted the delete."
+  success: Boolean!
+}
+
 # ─── Mutations ───────────────────────────────────────────────────────────────
 
 type Mutation {
@@ -1139,6 +1145,27 @@ type Mutation {
       updatedAt: updated_at
       closedAt: closed_at
       dueDate: due_date
+      """
+    )
+  """
+  Delete an issue. The API answers 204 with no body, so the field answers
+  `success: true` when the delete was accepted; a refusal is a GraphQL error
+  (403, 404). The live issue lifecycle's cleanup: it removes the issue
+  `gitea_createIssue` made.
+  """
+  gitea_deleteIssue(
+    "owner of the repo"
+    owner: String!
+    "name of the repo"
+    repo: String!
+    "index of issue to delete"
+    index: ID!
+  ): Gitea_DeletionResult
+    @connect(
+      source: "gitea"
+      http: { DELETE: "/repos/{$args.owner}/{$args.repo}/issues/{$args.index}" }
+      selection: """
+      success: $(true)
       """
     )
 }

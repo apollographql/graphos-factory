@@ -45,8 +45,14 @@ impl Env {
              echo \"APOLLO_ELV2_LICENSE=${APOLLO_ELV2_LICENSE:-<unset>} $*\" >> \"$(dirname \"$0\")/rover.calls\"\n\
              case \"$1\" in --version) echo 'Rover 0.41.0' ;; esac\n",
         );
+        // Each stub reads its input to the end, as the tool does: one that
+        // exits first leaves the writer of a pipe (`yaml2json | jq`) to die
+        // of SIGPIPE, and the wrapper then exits 141 under `pipefail`.
         for tool in ["java", "curl", "jq"] {
-            executable(&tools.join(tool), "#!/usr/bin/env bash\nexit 0\n");
+            executable(
+                &tools.join(tool),
+                "#!/usr/bin/env bash\ncat >/dev/null\nexit 0\n",
+            );
         }
         Env { root, ws, tools }
     }

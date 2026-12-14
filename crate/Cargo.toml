@@ -28,6 +28,10 @@ apollo-compiler = "1.33.0"
 # (ADR 0025). Bindings only — std already links libc, so the release binary
 # stays exactly as static as it was.
 libc = "0.2"
+# Decodes a brotli response body that `samples import` reads from a WireMock
+# journal (ADR 0155): the router asks upstreams for br, and they answer with
+# it. Pure Rust, decoder only.
+brotli-decompressor = "2.5"
 tempfile = "3"
 
 [profile.release]

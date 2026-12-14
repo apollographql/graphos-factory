@@ -1,0 +1,39 @@
+{
+  "contract_version": 2,
+  "decision": {
+    "id": "D-mwcjls",
+    "slug": "select-delete-issue-as-the-cleanup-of",
+    "title": "Select delete issue as the cleanup of the live issue lifecycle",
+    "status": "resolved",
+    "date": "2026-11-17",
+    "question": "Which operation removes the issue the live suite's create_issue makes, so a live run leaves nothing behind?",
+    "affects": [
+      "delete:/repos/{owner}/{repo}/issues/{index}"
+    ],
+    "choices": [
+      {
+        "id": "1",
+        "label": "select delete:/repos/{owner}/{repo}/issues/{index} as gitea_deleteIssue"
+      },
+      {
+        "id": "2",
+        "label": "leave it unselected and declare the issue as residue"
+      }
+    ],
+    "resolution": {
+      "chosen": [
+        "1"
+      ],
+      "note": "A live write runs only inside a lifecycle that removes what it created or names what it left; Gitea's issue delete is the one operation that removes an issue, and the seeded CI instance is the job's own, so the lifecycle is create, read it back, delete. The API answers 204 with no body, so the field answers success: true (a Gitea_DeletionResult).",
+      "by": "agent",
+      "at": "2026-11-17"
+    },
+    "after": [
+      "D-0004",
+      "D-0008"
+    ],
+    "amends": [
+      "D-0001"
+    ]
+  }
+}

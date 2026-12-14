@@ -97,3 +97,41 @@ fn extra_patterns_are_honoured() {
     assert_eq!(r.value["note"], "customer <redacted> called");
     assert_eq!(r.replacements["extra:ACME-\\d{5}"], 1);
 }
+
+#[test]
+fn a_credential_template_restores_a_bare_scheme_word_only() {
+    use graphos_factory_core::scrub::credential_template;
+    for ok in [
+        "{$env.T}",
+        "Bearer {$env.T}",
+        "token {$env.T}",
+        "X-Scheme {$env.T}",
+    ] {
+        assert!(credential_template(ok, "T"), "{}", ok);
+    }
+    for refused in [
+        "key=OtherAppS3cretQ9 token={$env.T}",
+        "Token token={$env.T}",
+        "Bearer {$env.T};x",
+        "Bearer  {$env.T}",
+        "{$env.T} {$env.T}",
+        "Bearer",
+        "AbcdefghijklmnopqrstuVWX {$env.T}",
+    ] {
+        assert!(!credential_template(refused, "T"), "{}", refused);
+    }
+}
+
+#[test]
+fn an_empty_credential_is_no_credential() {
+    use graphos_factory_core::scrub::Secret;
+    let s = Secret::new(Some("T".into()), Some(String::new()));
+    assert_eq!(s.known_name(), None);
+    assert_eq!(s.template(), None);
+    assert!(!s.found_in("anything"));
+    // A short one is known (it can be templated where sent whole) but is no
+    // pattern.
+    let s = Secret::new(Some("T".into()), Some("abc12".into()));
+    assert_eq!(s.known_name(), Some("T"));
+    assert!(!s.found_in("xxabc12xx"));
+}

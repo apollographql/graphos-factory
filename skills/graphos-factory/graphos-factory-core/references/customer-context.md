@@ -67,6 +67,10 @@ intake. Do not request tenant metadata or credentials for this path.
 8. **Before live validation**, run the check with `--phase live`. Missing live
    credentials alone do not block an offline build; record unavailable live
    tests as `not_run` with their reason in the existing evidence contract.
+   Whether a live-access requirement is met is checked, not assumed:
+   `bash $S/live.sh . --check` sends one request with the credential and says
+   whether the API accepts it (testing.md, Live credentials). Show the user
+   the destination line it prints before they rely on the answer.
 
 ## The `context.yaml` requirements contract
 
