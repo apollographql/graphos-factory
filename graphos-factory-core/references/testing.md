@@ -14,7 +14,7 @@ checkmarks to distrust.
 | Layer | Command | Catches | Blind to |
 |---|---|---|---|
 | compose | `scripts/compose.sh` | invalid SDL, unresolved selection fields, connect-spec violations | anything about runtime values |
-| connector unit | `scripts/unit.sh` | outbound request shape for scalar-argument operations | **every write** (below), object-valued `$args`, whether the API agrees |
+| connector unit | `scripts/unit.sh` | outbound request shape, nested object and list `$args` included (supergraph plugin v2.15.4 or later; `unit.sh` checks it first) | a write whose unit entry nobody wrote (scaffold drafts none for an object argument), whether the API agrees |
 | WireMock e2e | `scripts/e2e.sh` | the only layer where a real router parses real documents and sends real requests | whatever the fixture does not assert |
 | write-body proof | in-process in `graphos-factory-core evidence`; standalone `graphos-factory-core serialization` | a body-sending write whose argument, fixed body value, omission or explicit null no executed e2e case demands at its own wire location; a write with no arguments; reports write gaps and read gaps apart (non-gating) | anything the e2e layer does not execute: it reads that layer's per-case log and is only as strong as it |
 | conformance | `graphos-factory-core validate` | fixture and request bodies vs. the spec or the inferred schema | anything self-consistently wrong in a wrong spec |
@@ -281,10 +281,12 @@ literal, inside an input object as well (the field is read from the wire
 property its mapping names, a whole-body `$args.input { wire: field }`
 included); an `ID` on a string slot (a uuid) stays a string. A `String` on a numeric or boolean slot (the non-identifying int64)
 is that value as a string (`"1"`), since GraphQL rejects `1` for a `String`.
-rover cannot pass an
+Scaffold does not draft an
 object-valued `$args`, so a required input object means no unit entry (a note
-says so; the e2e case proves the request) and an optional one is left out of
-it, as a list is. A write whose required body argument is a list or an
+says so; the e2e case proves the request, and `lint` keeps warning
+`missing-unit` until you write one by hand with the object as nested YAML under
+`$args:`) and an optional one is left out of it, as a list is. A write whose
+required body argument is a list or an
 integer, number or boolean gets no unit entry either: rover would drop or
 stringify it, and `validate` would fail that request body. Every file carries a `scaffold:` header or an
 `x-scaffold` mark: it is a draft.
@@ -506,13 +508,18 @@ Confirm it, then `scaffold . --op KEY --force`.
   *demands*, not that one exists. Prove an assertion is load-bearing by
   changing the demanded value and confirming the case fails with
   `matched no loaded stub`.
-- **`rover connector test` cannot cover a write, and fails at it quietly.**
-  Object-valued `$args` are inexpressible: a YAML map is rejected outright,
-  but a JSON string (`'{"a": 1}'`) and a GraphQL literal (`'{a: 1}'`) are
-  both *accepted* and then silently never become an input object — the
-  outbound body is `{}` while the method and URI assertions still report
-  success. Cover every write with a hand-authored WireMock case (a real
-  GraphQL document, so nested input literals work) plus a fixture whose
+- **`rover connector test` reads a nested `$args` only on supergraph plugin
+  v2.15.4 or later.** Write the object as plain YAML under `$args:` (a map or a
+  list, nested to any depth; numbers and booleans keep their types) and
+  assert the body. On an older plugin a YAML map is rejected as a parse error,
+  and a JSON string (`'{"a": 1}'`) or a GraphQL literal (`'{a: 1}'`) is passed
+  on as a string, never as an input object, so never write one. `rover
+  connector test` runs the newest plugin it finds cached, not the one in
+  `supergraph.yaml`: `toolchain.sh` caches the unit plugin beside the
+  composition one, and `unit.sh` runs a canary first, a nested `$args` case that
+  must pass and one demanding a wrong value that must fail, and fails the layer
+  when either does not. The unit layer still cannot tell you the API accepts
+  the body: keep a WireMock case (a real GraphQL document) plus a fixture whose
   `bodyPatterns[].equalToJson` demands the values.
 - **`rover connector test` exits 0 even when suites fail.** The
   `TEST RESULTS: FAILED` / `SUCCESSFUL` summary line is the verdict;

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # toolchain.sh — install the tools the validation layers shell out to.
 #
-#   toolchain.sh            # rover + the pinned supergraph plugin, Apollo Router, WireMock
-#   toolchain.sh --check    # exit 0 if all four are present at the pinned versions, 1 otherwise
+#   toolchain.sh            # rover + the pinned supergraph plugins, Apollo Router, WireMock
+#   toolchain.sh --check    # exit 0 if every tool is present at its pinned version, 1 otherwise
 #
 # The supergraph plugin and the Apollo Router are licensed under the Elastic
 # License v2, which only the user can accept: read it, then set
@@ -16,8 +16,14 @@
 # One source of truth for the pins and their install paths; the SessionStart
 # hook and CI both call this instead of carrying their own copy:
 #   rover $ROVER_VERSION + supergraph-v$FEDERATION_VERSION   -> $HOME/.rover/bin      (compose.sh, unit.sh, e2e.sh, live.sh)
+#   supergraph-v$UNIT_PLUGIN_VERSION                         -> $HOME/.rover/bin      (unit.sh: `rover connector test`)
 #   router-$ROUTER_VERSION                                   -> $GRAPHOS_FACTORY_CORE_CACHE      (e2e.sh, live.sh)
 #   wiremock-standalone-$WIREMOCK_VERSION.jar                -> $GRAPHOS_FACTORY_CORE_CACHE      (e2e.sh)
+# UNIT_PLUGIN_VERSION is a second plugin because `rover connector test` reads no
+# supergraph.yaml pin and runs the newest plugin it finds cached; a plugin older
+# than 2.15.4 rejects a YAML map or list as a `$args` value, so unit.sh needs
+# that plugin cached, and its canary fails the layer when it is not. It does not
+# touch composition, which stays on FEDERATION_VERSION.
 # FEDERATION_VERSION must match pilots/*/*/.factory/workspace.yaml; ROUTER_VERSION
 # and WIREMOCK_VERSION must match the defaults in e2e.sh and live.sh.
 #
@@ -32,6 +38,7 @@ set -euo pipefail
 
 ROVER_VERSION="${ROVER_VERSION:-0.41.0}"
 FEDERATION_VERSION="${FEDERATION_VERSION:-2.15.2}"
+UNIT_PLUGIN_VERSION="${UNIT_PLUGIN_VERSION:-2.15.8}"
 ROUTER_VERSION="${ROUTER_VERSION:-2.17.0}"
 WIREMOCK_VERSION="${WIREMOCK_VERSION:-3.13.2}"
 # shellcheck source=SCRIPTDIR/cache.sh
@@ -55,6 +62,7 @@ done
 
 have_rover()    { [ "$("$ROVER_BIN/rover" --version 2>/dev/null || true)" = "Rover $ROVER_VERSION" ]; }
 have_plugin()   { [ -x "$ROVER_BIN/supergraph-v$FEDERATION_VERSION" ]; }
+have_unit_plugin() { [ -x "$ROVER_BIN/supergraph-v$UNIT_PLUGIN_VERSION" ]; }
 have_router()   { [ -x "$ROUTER" ]; }
 have_wiremock() { [ -f "$WIREMOCK_JAR" ]; }
 
@@ -75,6 +83,7 @@ if [ "$MODE" = "check" ]; then
   # is printed once when the user has not accepted.
   elv2_missing=0
   have_plugin   || { echo "toolchain: supergraph plugin v$FEDERATION_VERSION is not at $ROVER_BIN" >&2; missing=1; elv2_missing=1; }
+  have_unit_plugin || { echo "toolchain: supergraph plugin v$UNIT_PLUGIN_VERSION (connector test) is not at $ROVER_BIN" >&2; missing=1; elv2_missing=1; }
   have_router   || { echo "toolchain: Apollo Router $ROUTER_VERSION is not at $ROUTER" >&2; missing=1; elv2_missing=1; }
   have_wiremock || { echo "toolchain: WireMock $WIREMOCK_VERSION is not at $WIREMOCK_JAR" >&2; missing=1; }
   if ! elv2_accepted; then
@@ -82,7 +91,7 @@ if [ "$MODE" = "check" ]; then
       || echo "toolchain: note — the supergraph plugin and the Apollo Router are installed, but APOLLO_ELV2_LICENSE is not set to accept" >&2
     elv2_explain toolchain
   fi
-  [ "$missing" -eq 0 ] && echo "toolchain: rover $ROVER_VERSION, supergraph v$FEDERATION_VERSION, router $ROUTER_VERSION, wiremock $WIREMOCK_VERSION present"
+  [ "$missing" -eq 0 ] && echo "toolchain: rover $ROVER_VERSION, supergraph v$FEDERATION_VERSION and v$UNIT_PLUGIN_VERSION, router $ROUTER_VERSION, wiremock $WIREMOCK_VERSION present"
   exit "$missing"
 fi
 
@@ -106,6 +115,15 @@ elif elv2_accepted; then
 else
   held="supergraph plugin v$FEDERATION_VERSION"
   plugin="no supergraph plugin"
+fi
+
+if have_unit_plugin; then
+  echo "supergraph plugin v$UNIT_PLUGIN_VERSION (connector test) already installed"
+elif elv2_accepted; then
+  echo "installing supergraph plugin v$UNIT_PLUGIN_VERSION (connector test)"
+  "$ROVER_BIN/rover" install --plugin "supergraph@=$UNIT_PLUGIN_VERSION"
+else
+  held="${held:+$held, }supergraph plugin v$UNIT_PLUGIN_VERSION"
 fi
 
 # ── router + WireMock for the e2e and live layers ────────────────────────────

@@ -130,6 +130,72 @@ if ! ls "$HOME/.rover/bin"/supergraph-v* >/dev/null 2>&1; then
   rover install --plugin "supergraph@=$FEDERATION_VERSION"
 fi
 
+# Canary. `rover connector test` runs the newest supergraph plugin it finds
+# cached, and a plugin older than 2.15.4 rejects a YAML map or list as a `$args`
+# value. Suites that pass such a value would then fail for a reason that has
+# nothing to do with the connector, and a plugin that dropped it silently would
+# pass them without proving a body. So one case with a nested `$args` and a body
+# assertion runs first: the plugin must read the value, and the assertion must be
+# able to fail (a second case demands a wrong value and has to be reported
+# FAILURE). Either miss fails the layer before any workspace suite runs.
+canary="$OUT/canary"
+mkdir -p "$canary"
+cat >"$canary/schema.graphql" <<'GRAPHQL'
+extend schema
+  @link(url: "https://specs.apollo.dev/federation/v2.11", import: ["@key"])
+  @link(url: "https://specs.apollo.dev/connect/v0.2", import: ["@connect", "@source"])
+  @source(name: "api", http: { baseURL: "https://api.example.com" })
+
+type Query { ping: String @connect(source: "api", http: { GET: "/ping" }, selection: "$") }
+
+input ThingCreateInput { name: String! count: Int enabled: Boolean }
+input ThingOperationInput { create: ThingCreateInput }
+
+type MutateResult { ok: Boolean }
+
+type Mutation {
+  mutateThings(operations: [ThingOperationInput!]!): MutateResult
+    @connect(
+      id: "mutate_things"
+      source: "api"
+      http: { POST: "/things:mutate", body: "operations: $args.operations" }
+      selection: "ok"
+    )
+}
+GRAPHQL
+for kind in right wrong; do
+  want='x'
+  [ "$kind" = wrong ] && want='WRONG'
+  cat >"$canary/$kind.connector.yaml" <<YAML
+config:
+  schema: schema.graphql
+tests:
+  - name: nested args, $kind body
+    target: mutate_things
+    variables:
+      \$args:
+        operations: [{ create: { name: "x", count: 2, enabled: true } }]
+    expect:
+      connectorRequest:
+        method: POST
+        url: https://api.example.com/things:mutate
+        body: '{"operations": [{"create": {"name": "$want", "count": 2, "enabled": true}}]}'
+YAML
+done
+canary_fail() {
+  echo "unit: FAIL — canary: $1" >&2
+  echo "unit: the supergraph plugin rover runs for connector test must be v2.15.4 or later; run toolchain.sh to cache the pinned one, then rerun" >&2
+  exit 1
+}
+right_log="$(NO_COLOR=1 rover connector --skip-update --skip-update-check test \
+  --schema "$canary/schema.graphql" -f "$canary/right.connector.yaml" 2>&1 || true)"
+grep -q "TEST RESULTS: SUCCESSFUL" <<<"$right_log" \
+  || canary_fail "a YAML map as \$args was not accepted ($(grep -m1 -o 'Message:.*\|TEST RESULTS:.*' <<<"$right_log" | head -1))"
+wrong_log="$(NO_COLOR=1 rover connector --skip-update --skip-update-check test \
+  --schema "$canary/schema.graphql" -f "$canary/wrong.connector.yaml" 2>&1 || true)"
+grep -q "TEST RESULTS: FAILED" <<<"$wrong_log" \
+  || canary_fail "a body assertion on a nested \$args did not fail when the demanded value was wrong, so a passing body assertion proves nothing"
+
 TESTDIR="$WORKSPACE/tests"
 if [ -n "$ONLY" ]; then
   mkdir -p "$OUT/only"

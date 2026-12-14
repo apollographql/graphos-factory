@@ -279,6 +279,7 @@ impl Toolchain {
         );
         if plugin {
             executable(&rover_bin.join("supergraph-v2.15.2"), "#!/bin/sh\n");
+            executable(&rover_bin.join("supergraph-v2.15.8"), "#!/bin/sh\n");
         }
         let cache = root.path().join("cache");
         std::fs::create_dir_all(&cache).unwrap();
@@ -312,6 +313,7 @@ impl Toolchain {
             )
             .env("ROVER_VERSION", "0.41.0")
             .env("FEDERATION_VERSION", "2.15.2")
+            .env("UNIT_PLUGIN_VERSION", "2.15.8")
             .env("ROUTER_VERSION", "2.17.0")
             .env("WIREMOCK_VERSION", "3.13.2");
         match licence {
@@ -362,7 +364,7 @@ fn toolchain_unset_downloads_neither_the_plugin_nor_the_router() {
     assert_toolchain_instruction(&out);
     assert!(
         out.contains(
-            "toolchain: not downloading the supergraph plugin v2.15.2 and the Apollo Router 2.17.0"
+            "toolchain: not downloading the supergraph plugin v2.15.2, supergraph plugin v2.15.8 and the Apollo Router 2.17.0"
         ),
         "{}",
         out

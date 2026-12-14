@@ -824,9 +824,6 @@ rather than approximating them:
   properties is expressible by spelling each key, quoted:
   `"filter[status]": $args.status`. Passing a whole input object
   (`filter: $args.f`) composes but fails every request at runtime.
-- Object-valued arguments in a `rover connector test` unit entry — see
-  [testing.md](testing.md); the write still works at runtime, it just
-  cannot be asserted at that layer.
 - One `@source` per workspace. Connectors allow several, but the layers
   render one host and one credential, so anything needing a second host or a
   second credential is outside the workspace model; lint reports a second

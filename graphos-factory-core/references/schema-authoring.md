@@ -1412,7 +1412,8 @@ finding into a lie the next `--check` will not catch.
 
 A write operation gets the same care as a read plus two things: an explicit
 `graphql.root: mutation` in `selection.yaml`, and a hand-authored WireMock
-case, because the unit layer cannot assert an object-valued argument at all
+case, because scaffold drafts no unit entry for an object-valued argument and
+the unit layer reads a nested `$args` only on a recent plugin
 ([testing.md](testing.md)). A tag an operation needs (`tags: [beta]`) is
 set in `selection.yaml` at selection time, not later.
 

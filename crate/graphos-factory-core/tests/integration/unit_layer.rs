@@ -35,14 +35,30 @@ const EMPTY_SUITE: &str = "# rover connector test suite - layer 2 of the validat
 /// drops it), `extra-suite` names a suite to list that is not in `-d`, and
 /// `omit` holds a path fragment whose suites it does not list.
 /// `transcript`, when present, is printed instead of all of that, its
-/// `{DIR}` replaced by the `-d` directory.
+/// `{DIR}` replaced by the `-d` directory. The canary (ADR 0154) runs the
+/// plugin on two single files, `canary/right.connector.yaml` and
+/// `canary/wrong.connector.yaml`: the stub answers like a plugin that reads a
+/// nested `$args` (the first passes, the second fails), and `canary-right` /
+/// `canary-wrong` replace the summary line it prints (`none` drops it).
 const STUB_ROVER: &str = r##"#!/usr/bin/env bash
 here="$(dirname "$0")"
 case "$1" in
   --version) echo 'Rover 0.41.0' ;;
   install) ;;
   connector)
-    while [ $# -gt 0 ]; do [ "$1" = -d ] && dir="$2"; shift; done
+    while [ $# -gt 0 ]; do [ "$1" = -d ] && dir="$2"; [ "$1" = -f ] && file="$2"; shift; done
+    case "$file" in
+      */canary/right.connector.yaml)
+        line="TEST RESULTS: SUCCESSFUL 3  passed; 0 failed; 0 skipped"
+        [ -f "$here/canary-right" ] && line="$(cat "$here/canary-right")"
+        [ "$line" = none ] || echo "$line"
+        exit 0 ;;
+      */canary/wrong.connector.yaml)
+        line="TEST RESULTS: FAILED 2  passed; 1 failed; 0 skipped"
+        [ -f "$here/canary-wrong" ] && line="$(cat "$here/canary-wrong")"
+        [ "$line" = none ] || echo "$line"
+        exit 0 ;;
+    esac
     if [ -f "$here/transcript" ]; then sed "s#{DIR}#$dir#g" "$here/transcript"; exit 0; fi
     cases=0; skipped=0
     [ -f "$here/extra-suite" ] && echo "TEST SUITE: $(cat "$here/extra-suite") "
@@ -368,6 +384,51 @@ fn only_counts_the_suites_it_selected() {
     let (code, out) = unit(&env, &["--only", "gitea_version"]);
     assert_eq!(code, 0, "{}", out);
     assert!(out.contains("unit: pass"), "{}", out);
+}
+
+#[test]
+fn a_plugin_that_cannot_read_a_nested_args_fails_the_layer_before_any_suite_runs() {
+    let env = setup(Suite::Pilot);
+    std::fs::write(
+        env.bin.join("canary-right"),
+        "TEST RESULTS: FAILED 0  passed; 1 failed; 0 skipped\n",
+    )
+    .unwrap();
+    let (code, out) = unit(&env, &[]);
+    assert_eq!(code, 1, "{}", out);
+    assert!(
+        out.contains("unit: FAIL — canary: a YAML map as $args was not accepted"),
+        "{}",
+        out
+    );
+    assert!(
+        out.contains("must be v2.15.4 or later; run toolchain.sh"),
+        "{}",
+        out
+    );
+    assert!(!out.contains("TEST SUITE:"), "a suite ran: {}", out);
+    let layer = &evidence(&env)["layers"]["connector_unit"];
+    assert_eq!(layer["status"], "fail", "{}", layer);
+}
+
+#[test]
+fn a_body_assertion_that_cannot_fail_fails_the_layer() {
+    // The plugin read the nested value but reported the wrong body as a pass:
+    // a passing body assertion would prove nothing.
+    let env = setup(Suite::Pilot);
+    std::fs::write(
+        env.bin.join("canary-wrong"),
+        "TEST RESULTS: SUCCESSFUL 3  passed; 0 failed; 0 skipped\n",
+    )
+    .unwrap();
+    let (code, out) = unit(&env, &[]);
+    assert_eq!(code, 1, "{}", out);
+    assert!(
+        out.contains("did not fail when the demanded value was wrong"),
+        "{}",
+        out
+    );
+    assert!(!out.contains("TEST SUITE:"), "a suite ran: {}", out);
 }
 
 #[test]
